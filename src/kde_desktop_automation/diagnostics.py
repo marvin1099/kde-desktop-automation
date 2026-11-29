@@ -63,6 +63,7 @@ def build_doctor_report() -> dict[str, Any]:
             "create": kwin and bus and displays and process_control,
             "display.inspect": displays,
             "screenshot.capture": screenshot_helper_ready,
+            "screenshot.area.capture": screenshot_helper_ready,
             "screenshot.window.capture": None if screenshot_helper_ready else False,
             "session.stop": process_control,
             "window.list": False,
@@ -99,6 +100,7 @@ def build_doctor_report() -> dict[str, Any]:
             "window.set_maximized": None,
             "window.capability_probe_performed": False,
             "screenshot.capture": user_desktop_ready and screenshot_helper_ready,
+            "screenshot.area.capture": user_desktop_ready and screenshot_helper_ready,
             "screenshot.window.capture": (
                 None if user_desktop_ready and screenshot_helper_ready else False
             ),

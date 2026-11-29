@@ -22,6 +22,7 @@ def test_doctor_json_requires_explicit_user_desktop_commands() -> None:
     assert report["data"]["safety"]["explicit_user_desktop_command_required"] is True
     assert report["data"]["agent_session"]["input.inject"] is False
     assert report["data"]["agent_session"]["input.global_click"] is False
+    assert "screenshot.area.capture" in report["data"]["agent_session"]
     assert report["data"]["user_desktop"]["input.global_drag"] is None
     assert report["data"]["agent_session"]["input.effect_ack"] is False
     assert "playerctl" in report["data"]["tools"]
@@ -1013,3 +1014,60 @@ def test_window_screenshot_cli_uses_shared_selected_window_operation(monkeypatch
     payload = json.loads(result.stdout)
     assert payload["data"]["target"]["window_id"] == window_id
     assert payload["data"]["focus_changed"] is False
+
+
+def test_region_cli_uses_explicit_target_and_region_local_coordinates(monkeypatch) -> None:
+    calls = []
+
+    class FakeOperations:
+        def __init__(self, session, **_kwargs):
+            self.session = session
+
+        def region_create(self, *, display_name, x, y, width, height):
+            calls.append(("create", self.session, display_name, x, y, width, height))
+            return {"region_id": "region-0123456789ab", "target": {"kind": self.session}}
+
+        def region_click_at(self, region_id, x, y, *, button="left"):
+            calls.append(("click", self.session, region_id, x, y, button))
+            return {"region_id": region_id, "point": [x, y], "button": button}
+
+    monkeypatch.setattr("kde_desktop_automation.cli.DesktopOperations", FakeOperations)
+    runner = CliRunner()
+    created = runner.invoke(
+        app,
+        [
+            "--session",
+            "user-desktop",
+            "region",
+            "create",
+            "DP-2",
+            "25",
+            "40",
+            "300",
+            "200",
+            "--json",
+        ],
+    )
+    clicked = runner.invoke(
+        app,
+        [
+            "--session",
+            "user-desktop",
+            "region",
+            "click",
+            "region-0123456789ab",
+            "7",
+            "8",
+            "--button",
+            "right",
+            "--json",
+        ],
+    )
+
+    assert created.exit_code == 0, created.stdout + created.stderr
+    assert clicked.exit_code == 0, clicked.stdout + clicked.stderr
+    assert calls == [
+        ("create", "user-desktop", "DP-2", 25, 40, 300, 200),
+        ("click", "user-desktop", "region-0123456789ab", 7, 8, "right"),
+    ]
+    assert json.loads(clicked.stdout)["data"]["point"] == [7, 8]

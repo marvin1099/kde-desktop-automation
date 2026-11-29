@@ -41,6 +41,7 @@ from kde_desktop_automation.backends.kwin_window_management import (
 )
 from kde_desktop_automation.backends.screenshot_helper import screenshot_helper_ready
 from kde_desktop_automation.backends.screenshots import (
+    capture_area,
     capture_fullscreen,
     capture_window,
 )
@@ -580,6 +581,31 @@ class UserDesktopBackend:
             ),
         }
 
+    def screenshot_area(
+        self,
+        output: Path,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        capture = capture_area(
+            output,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            env=self.environ,
+            overwrite=overwrite,
+        )
+        return capture | {
+            "target": {"kind": "user-desktop"},
+            "coordinate_space": "screenshot-pixels",
+            "note": "KWin Screenshot2 captured only the requested logical-desktop rectangle.",
+        }
+
     def screenshot_window(
         self,
         window_id: str,
@@ -647,6 +673,7 @@ class UserDesktopBackend:
                 "input.pointer_position": shutil.which("kdotool") is not None,
                 "display.inspect": shutil.which("wlpdisplays") is not None,
                 "screenshot.capture": screenshot_helper_ready(self.environ),
+                "screenshot.area.capture": screenshot_helper_ready(self.environ),
                 "screenshot.window.capture": window_available
                 and screenshot_helper_ready(self.environ),
                 "input.key": key_available,

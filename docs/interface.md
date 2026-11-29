@@ -56,10 +56,12 @@ Unix-user authority over session lifecycle.
 The current shared subset includes window list/find/wait/inspect/activate and
 reversible minimized-state changes; active-window-guarded key/text/normalized
 click input; global logical-coordinate click and bounded drag; display list,
-screenshots, per-target capability reports, and MPRIS player list/inspect/control,
-dedicated relative and absolute seek, and bounded playback-status wait. Media operations use
-the selected target's D-Bus session and exact player names; they require
-`playerctl` and do not infer a player when several are present. Playback
+output-bound region create/list/show/delete, cropped region observation, and
+region-local click/drag; screenshots, per-target capability reports, and MPRIS
+player list/inspect/control, dedicated relative and absolute seek, and bounded
+playback-status wait. Media operations use the selected target's D-Bus session
+and exact player names; they require `playerctl` and do not infer a player when
+several are present. Playback
 controls include relative seek through both `media control ... seek` and the
 dedicated `media seek-by` route, bounded absolute seek-to, and waits (0.1–60
 seconds) for `Playing`, `Paused`, or `Stopped`. A status-wait timeout returns its
@@ -113,6 +115,12 @@ child controls, modal ownership, and accessibility elements are not exposed.
 window-management commands, and verifies effective frame geometry by readback.
 It is placement—not a mouse gesture—and does not promise KWin will accept every
 requested rectangle.
+
+Region handles bind a logical rectangle to one named output in a selected
+target. Region observation captures only that area and filters windows to those
+intersecting it; region clicks/drags use local coordinates and enforce bounds.
+They reduce visual/structured context and are not security boundaries. Existing
+window-ID operations remain independent of regions.
 
 ## Session model and isolation
 

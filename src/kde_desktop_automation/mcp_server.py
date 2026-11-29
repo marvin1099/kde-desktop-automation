@@ -59,6 +59,14 @@ that an application received the action; verify with a screenshot or independent
 application state. Drag paths are bounded to 64 steps and must stay within the
 selected desktop's output geometry.
 
+Region handles are saved, target-bound rectangles on one named output. Create
+one with `kde_region_create`, then use its ID with the region list/show/delete,
+observe, click, and drag tools while selecting the same `session`. Region
+coordinates are local logical pixels; observations include a cropped screenshot
+and only windows intersecting the region. Regions simplify context and constrain
+pointer coordinates, but are not a security boundary. Window-ID tools remain
+unchanged and are not restricted by a region.
+
 `kde_desktop_observe` returns a fresh window/display/pointer snapshot and the
 screenshot image. Screenshot-pixel mapping is explicit when a single display is
 captured; composite multi-display mapping is reported as unavailable rather than
@@ -143,6 +151,15 @@ WindowId = Annotated[
         min_length=1,
         max_length=64,
         description="Window UUID from list/find in this exact selected session.",
+    ),
+]
+RegionId = Annotated[
+    str,
+    Field(
+        min_length=19,
+        max_length=19,
+        pattern=r"^region-[0-9a-f]{12}$",
+        description="Saved region reference returned by kde_region_create.",
     ),
 ]
 Selector = Annotated[str, Field(min_length=1, max_length=512)]
@@ -733,6 +750,202 @@ def create_mcp_server(
     def display_list(session: TargetSession) -> CallToolResult:
         """List displays and coordinate spaces for the selected session."""
         return _invoke(lambda: desktop_operations(session).display_list())
+
+    @server.tool(
+        name="kde_region_create",
+        description=(
+            "Create a persistent rectangular view inside one named output. x/y are local to "
+            "that output; the region must fit entirely within it."
+        ),
+        annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_create(
+        session: TargetSession,
+        display_name: Annotated[str, Field(min_length=1, max_length=128)],
+        x: Annotated[int, Field(strict=True, ge=0, le=32_767)],
+        y: Annotated[int, Field(strict=True, ge=0, le=32_767)],
+        width: Annotated[int, Field(strict=True, ge=1, le=32_768)],
+        height: Annotated[int, Field(strict=True, ge=1, le=32_768)],
+    ) -> CallToolResult:
+        """Create a reusable region ID bound to the selected session and output."""
+        return _invoke(
+            lambda: desktop_operations(session).region_create(
+                display_name=display_name,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+            )
+        )
+
+    @server.tool(
+        name="kde_region_list",
+        description="List saved regions for the explicitly selected desktop target.",
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_list(session: TargetSession) -> CallToolResult:
+        """List region handles bound to the selected target."""
+        return _invoke(lambda: desktop_operations(session).region_list())
+
+    @server.tool(
+        name="kde_region_show",
+        description="Inspect one region handle in the explicitly selected target session.",
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_show(session: TargetSession, region_id: RegionId) -> CallToolResult:
+        """Return the current logical desktop geometry for one region."""
+        return _invoke(lambda: desktop_operations(session).region_show(region_id))
+
+    @server.tool(
+        name="kde_region_delete",
+        description="Delete one saved region handle belonging to the selected target.",
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_delete(session: TargetSession, region_id: RegionId) -> CallToolResult:
+        """Remove one region record without affecting its desktop or windows."""
+        return _invoke(lambda: desktop_operations(session).region_delete(region_id))
+
+    @server.tool(
+        name="kde_region_observe",
+        description=(
+            "Capture a cropped region screenshot and return only windows intersecting the "
+            "region. The selected session must match the region's owner."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_observe(
+        session: TargetSession,
+        region_id: RegionId,
+        output: Annotated[str | None, Field(min_length=1, max_length=4096)] = None,
+        overwrite: bool = False,
+    ) -> CallToolResult:
+        """Observe one region and deliver its cropped screenshot as image content."""
+        try:
+            if output is None and overwrite:
+                raise InteractionError(
+                    "invalid_screenshot_options",
+                    "overwrite requires an explicit output path.",
+                )
+            operations = desktop_operations(session)
+            if output is None:
+                with tempfile.TemporaryDirectory(prefix="kde-desktop-region-") as temporary_dir:
+                    screenshot_path = Path(temporary_dir) / "region.png"
+                    data = operations.region_observe(
+                        region_id,
+                        screenshot_output=screenshot_path,
+                    )
+                    image_bytes = screenshot_path.read_bytes()
+                screenshot = data.get("screenshot")
+                if isinstance(screenshot, dict):
+                    data["screenshot"] = screenshot | {"path": None, "image_embedded": True}
+            else:
+                screenshot_path = Path(output).expanduser()
+                data = operations.region_observe(
+                    region_id,
+                    screenshot_output=screenshot_path,
+                    overwrite=overwrite,
+                )
+                image_bytes = screenshot_path.read_bytes()
+                screenshot = data.get("screenshot")
+                if isinstance(screenshot, dict):
+                    data["screenshot"] = screenshot | {"image_embedded": True}
+            envelope = {"schema_version": "1", "ok": True, "data": data}
+            return CallToolResult(
+                content=[
+                    TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False)),
+                    ImageContent(
+                        type="image",
+                        data=base64.b64encode(image_bytes).decode("ascii"),
+                        mimeType="image/png",
+                    ),
+                ],
+                structuredContent=envelope,
+            )
+        except InteractionError as exc:
+            return _failure(exc)
+        except OSError as exc:
+            return _failure(
+                InteractionError(
+                    "screenshot_read_failed",
+                    "The region was captured but its PNG could not be read for MCP delivery.",
+                    details={"reason": str(exc), "output": output},
+                )
+            )
+
+    @server.tool(
+        name="kde_region_click",
+        description=(
+            "Click a region-local logical-pixel coordinate. Coordinates outside the selected "
+            "region are rejected; live clicks may move the pointer or change focus."
+        ),
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def region_click(
+        session: TargetSession,
+        region_id: RegionId,
+        x: LogicalCoordinate,
+        y: LogicalCoordinate,
+        button: Literal["left", "middle", "right"] = "left",
+    ) -> CallToolResult:
+        """Click using region-local pixels after checking the saved region bounds."""
+        return _invoke(
+            lambda: desktop_operations(session).region_click_at(
+                region_id,
+                x,
+                y,
+                button=button,
+            )
+        )
+
+    @server.tool(
+        name="kde_region_drag",
+        description=(
+            "Drag between region-local logical-pixel coordinates. Both endpoints must be inside "
+            f"the region; steps are limited to 1–{MAX_DRAG_STEPS}."
+        ),
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def region_drag(
+        session: TargetSession,
+        region_id: RegionId,
+        start_x: LogicalCoordinate,
+        start_y: LogicalCoordinate,
+        end_x: LogicalCoordinate,
+        end_y: LogicalCoordinate,
+        button: Literal["left", "middle", "right"] = "left",
+        steps: Annotated[int, Field(strict=True, ge=1, le=MAX_DRAG_STEPS)] = 8,
+        duration_ms: Annotated[
+            int, Field(strict=True, ge=0, le=MAX_DRAG_DURATION_MS)
+        ] = DEFAULT_DRAG_DURATION_MS,
+        hold_ms: Annotated[int, Field(strict=True, ge=0, le=MAX_DRAG_PAUSE_MS)] = (
+            DEFAULT_DRAG_HOLD_MS
+        ),
+        end_pause_ms: Annotated[
+            int, Field(strict=True, ge=0, le=MAX_DRAG_PAUSE_MS)
+        ] = DEFAULT_DRAG_END_PAUSE_MS,
+    ) -> CallToolResult:
+        """Drag using local coordinates while keeping the full straight path in the region."""
+        return _invoke(
+            lambda: desktop_operations(session).region_drag(
+                region_id,
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                button=button,
+                steps=steps,
+                duration_ms=duration_ms,
+                hold_ms=hold_ms,
+                end_pause_ms=end_pause_ms,
+            )
+        )
 
     @server.tool(
         name="kde_media_list",

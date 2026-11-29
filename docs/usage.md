@@ -150,6 +150,13 @@ kde-desktop --session "$TARGET" input click WINDOW_UUID 0.92 0.90 --json
 kde-desktop --session "$TARGET" pointer position --json
 kde-desktop --session "$TARGET" observe --screenshot-output /tmp/desktop.png --json
 kde-desktop --session "$TARGET" display list --json
+kde-desktop --session "$TARGET" region create DP-2 40 30 640 360 --json
+kde-desktop --session "$TARGET" region observe REGION_ID \
+  --screenshot-output /tmp/region.png --json
+kde-desktop --session "$TARGET" region click REGION_ID 120 80 --json
+kde-desktop --session "$TARGET" region drag REGION_ID 20 20 200 120 --json
+kde-desktop --session "$TARGET" region list --json
+kde-desktop --session "$TARGET" region delete REGION_ID --json
 kde-desktop --session "$TARGET" capabilities --json
 ```
 
@@ -159,6 +166,37 @@ desktop; it is distinct from the hidden output created inside a private session.
 The proposed operation would accept bounded dimensions, verify the effective
 geometry, and manage the output lifecycle only—not Sunshine, streaming, or
 connecting a phone/client.
+
+### Region-scoped views
+
+`region create OUTPUT X Y WIDTH HEIGHT` creates an opaque region reference
+inside one exact output name from `display list`. Region records are stored in
+private per-login runtime storage and shared by CLI/MCP processes; runtime
+cleanup invalidates the handles. `X` and `Y` are logical-pixel offsets from
+that output's top-left corner, not desktop-global coordinates. The rectangle
+must fit within the output. The returned region ID is bound to the selected
+target (`user-desktop` or one private session); all later CLI commands still
+select that same target with `--session`, and MCP region tools take the
+explicit `session` plus the region ID. Reusing the ID with another session
+fails rather than switching desktops.
+
+`region observe` captures only that rectangle through KWin Screenshot2's area
+capture API. It filters structured windows to those intersecting the region and
+reports their visible intersection in region-local coordinates; the pointer is
+reported locally only when it is inside the region. Region `click` and `drag`
+take region-local logical pixels and reject coordinates outside the rectangle.
+The output name anchors the region if a monitor's desktop origin moves; if the
+output disappears or shrinks so the rectangle no longer fits, the handle
+becomes stale and must be recreated. `region list`, `show`, and `delete` manage
+saved handles.
+
+Regions are context and convenience scopes, **not security boundaries**.
+Global region pointer actions can still change live focus. Existing
+window-ID-based inspection, screenshots, and controls are unchanged and are
+not constrained by a region. Regions are output-anchored, not window-anchored;
+use existing window screenshots and direct window operations when the window
+itself is the desired scope. Smaller regions are independent rectangles on the
+same output; they are not nested compositors or parent/child sessions.
 
 `window find` takes an exact `--app-id` and/or a case-insensitive `--title`
 substring. It returns candidates as an error if more than one window matches;

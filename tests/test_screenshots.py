@@ -210,3 +210,40 @@ def test_capture_rejects_invalid_compressed_image_data(tmp_path, monkeypatch) ->
     with pytest.raises(InteractionError, match="compressed image data is invalid"):
         screenshots.capture_fullscreen(output, env={})
     assert not output.exists()
+
+
+def test_capture_area_uses_logical_rect_and_reports_cropped_image(tmp_path, monkeypatch) -> None:
+    output = tmp_path / "region.png"
+    session_env = {"WAYLAND_DISPLAY": "agent-wayland", "DBUS_SESSION_BUS_ADDRESS": "private-bus"}
+
+    def fake_run(argv, *, env, timeout):
+        assert argv[1:10] == [
+            "capture-area",
+            "--x",
+            "-1920",
+            "--y",
+            "40",
+            "--width",
+            "300",
+            "--height",
+            "200",
+        ]
+        assert argv[10] == "--output"
+        assert env == session_env
+        assert timeout == 30.0
+        Path(argv[-1]).write_bytes(_png_image(450, 300))
+        return CommandResult(tuple(argv), 0, '{"width": 450, "height": 300, "scale": 1.5}', "")
+
+    monkeypatch.setattr(screenshots, "run_command", fake_run)
+    result = screenshots.capture_area(
+        output,
+        x=-1920,
+        y=40,
+        width=300,
+        height=200,
+        env=session_env,
+    )
+
+    assert result["capture_mode"] == "area"
+    assert result["logical_area"] == {"x": -1920, "y": 40, "width": 300, "height": 200}
+    assert (result["width"], result["height"], result["scale"]) == (450, 300, 1.5)

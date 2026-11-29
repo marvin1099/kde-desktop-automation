@@ -65,6 +65,18 @@ class SessionBackend(Protocol):
         overwrite: bool,
     ) -> dict[str, object]: ...
 
+    def screenshot_area(
+        self,
+        session: SessionRecord,
+        output: Path,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        overwrite: bool,
+    ) -> dict[str, object]: ...
+
     def screenshot_window(
         self,
         session: SessionRecord,
@@ -564,6 +576,32 @@ class SessionManager:
     ) -> dict[str, object]:
         record = self._require_running(session_id)
         capture = self.backend.screenshot(record, output, overwrite=overwrite)
+        return capture | {
+            "target": {"kind": "agent-session", "session_id": session_id},
+            "coordinate_space": "screenshot-pixels",
+        }
+
+    def screenshot_area(
+        self,
+        session_id: str,
+        output: Path,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        overwrite: bool = False,
+    ) -> dict[str, object]:
+        record = self._require_running(session_id)
+        capture = self.backend.screenshot_area(
+            record,
+            output,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            overwrite=overwrite,
+        )
         return capture | {
             "target": {"kind": "agent-session", "session_id": session_id},
             "coordinate_space": "screenshot-pixels",

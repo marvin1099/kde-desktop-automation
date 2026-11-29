@@ -35,6 +35,10 @@ struct CaptureRequest {
     QString mode;
     QString windowId;
     QString output;
+    int x = 0;
+    int y = 0;
+    uint width = 0;
+    uint height = 0;
 };
 
 void reportError(const QString &message)
@@ -47,17 +51,24 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
     if (argc < 4) {
         reportError(QStringLiteral(
             "Usage: kde-desktop-screenshot capture-workspace --output PATH\n"
-            "       kde-desktop-screenshot capture-window --window-id UUID --output PATH"));
+            "       kde-desktop-screenshot capture-window --window-id UUID --output PATH\n"
+            "       kde-desktop-screenshot capture-area --x X --y Y --width W --height H "
+            "--output PATH"));
         return false;
     }
 
     request->mode = QString::fromLocal8Bit(argv[1]);
     if (request->mode != QStringLiteral("capture-workspace")
-        && request->mode != QStringLiteral("capture-window")) {
+        && request->mode != QStringLiteral("capture-window")
+        && request->mode != QStringLiteral("capture-area")) {
         reportError(QStringLiteral("Unknown screenshot operation."));
         return false;
     }
 
+    bool hasX = false;
+    bool hasY = false;
+    bool hasWidth = false;
+    bool hasHeight = false;
     for (int index = 2; index < argc; index += 2) {
         if (index + 1 >= argc) {
             reportError(QStringLiteral("Every option must have a value."));
@@ -69,6 +80,40 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
             request->output = value;
         } else if (option == QStringLiteral("--window-id")) {
             request->windowId = value;
+        } else if (option == QStringLiteral("--x")) {
+            bool valid = false;
+            request->x = value.toInt(&valid);
+            if (!valid) {
+                reportError(QStringLiteral("--x must be a signed integer."));
+                return false;
+            }
+            hasX = true;
+        } else if (option == QStringLiteral("--y")) {
+            bool valid = false;
+            request->y = value.toInt(&valid);
+            if (!valid) {
+                reportError(QStringLiteral("--y must be a signed integer."));
+                return false;
+            }
+            hasY = true;
+        } else if (option == QStringLiteral("--width")) {
+            bool valid = false;
+            const uint parsed = value.toUInt(&valid);
+            if (!valid) {
+                reportError(QStringLiteral("--width must be a positive integer."));
+                return false;
+            }
+            request->width = parsed;
+            hasWidth = true;
+        } else if (option == QStringLiteral("--height")) {
+            bool valid = false;
+            const uint parsed = value.toUInt(&valid);
+            if (!valid) {
+                reportError(QStringLiteral("--height must be a positive integer."));
+                return false;
+            }
+            request->height = parsed;
+            hasHeight = true;
         } else {
             reportError(QStringLiteral("Unknown screenshot option: %1").arg(option));
             return false;
@@ -86,6 +131,19 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
         }
     } else if (!request->windowId.isEmpty()) {
         reportError(QStringLiteral("--window-id is valid only for capture-window."));
+        return false;
+    }
+    if (request->mode == QStringLiteral("capture-area")) {
+        if (!hasX || !hasY || !hasWidth || !hasHeight
+            || request->width == 0 || request->height == 0
+            || request->width > 32'768 || request->height > 32'768
+            || static_cast<quint64>(request->width) * request->height > maxPixels) {
+            reportError(QStringLiteral(
+                "capture-area requires signed x/y and positive bounded width/height values."));
+            return false;
+        }
+    } else if (hasX || hasY || hasWidth || hasHeight) {
+        reportError(QStringLiteral("Area coordinates are valid only for capture-area."));
         return false;
     }
     return true;
@@ -145,8 +203,13 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
     }
 
     const bool windowCapture = request.mode == QStringLiteral("capture-window");
-    const QString method = windowCapture ? QStringLiteral("CaptureWindow")
-                                         : QStringLiteral("CaptureWorkspace");
+    const bool areaCapture = request.mode == QStringLiteral("capture-area");
+    QString method = QStringLiteral("CaptureWorkspace");
+    if (windowCapture) {
+        method = QStringLiteral("CaptureWindow");
+    } else if (areaCapture) {
+        method = QStringLiteral("CaptureArea");
+    }
     QVariantMap options{
         {QStringLiteral("native-resolution"), true},
     };
@@ -162,6 +225,8 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
         method);
     if (windowCapture) {
         message << request.windowId;
+    } else if (areaCapture) {
+        message << request.x << request.y << request.width << request.height;
     }
     message << QVariant::fromValue(options)
             << QVariant::fromValue(QDBusUnixFileDescriptor(pipeDescriptors[1]));

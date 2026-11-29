@@ -150,6 +150,86 @@ class FakeOperations:
             "end_pause_ms": end_pause_ms,
         }
 
+    def region_create(
+        self,
+        *,
+        display_name: str,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "region_id": "region-0123456789ab",
+            "display_name": display_name,
+            "geometry": {"x": x, "y": y, "width": width, "height": height},
+        }
+
+    def region_list(self) -> dict[str, Any]:
+        return {"target": {"kind": self.session}, "count": 0, "regions": []}
+
+    def region_show(self, region_id: str) -> dict[str, Any]:
+        return {"target": {"kind": self.session}, "region_id": region_id}
+
+    def region_delete(self, region_id: str) -> dict[str, Any]:
+        return {"target": {"kind": self.session}, "region_id": region_id, "deleted": True}
+
+    def region_observe(
+        self,
+        region_id: str,
+        *,
+        screenshot_output: Path,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        del overwrite
+        screenshot_output.write_bytes(self.screenshot_png)
+        return {
+            "target": {"kind": self.session},
+            "region": {"region_id": region_id},
+            "screenshot": {"path": str(screenshot_output), "width": 1, "height": 1},
+        }
+
+    def region_click_at(
+        self,
+        region_id: str,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+    ) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "region_id": region_id,
+            "point": [x, y],
+            "button": button,
+        }
+
+    def region_drag(
+        self,
+        region_id: str,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        *,
+        button: str = "left",
+        steps: int = 8,
+        duration_ms: int = 750,
+        hold_ms: int = 100,
+        end_pause_ms: int = 250,
+    ) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "region_id": region_id,
+            "path": [start_x, start_y, end_x, end_y],
+            "button": button,
+            "steps": steps,
+            "duration_ms": duration_ms,
+            "hold_ms": hold_ms,
+            "end_pause_ms": end_pause_ms,
+        }
+
     def media_players(self) -> dict[str, Any]:
         return {"target": {"kind": self.session}, "players": [{"name": "vlc"}]}
 
@@ -347,6 +427,13 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_drag",
         "kde_pointer_position",
         "kde_display_list",
+        "kde_region_create",
+        "kde_region_list",
+        "kde_region_show",
+        "kde_region_delete",
+        "kde_region_observe",
+        "kde_region_click",
+        "kde_region_drag",
         "kde_media_list",
         "kde_media_inspect",
         "kde_media_control",
@@ -395,6 +482,13 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_drag",
         "kde_pointer_position",
         "kde_display_list",
+        "kde_region_create",
+        "kde_region_list",
+        "kde_region_show",
+        "kde_region_delete",
+        "kde_region_observe",
+        "kde_region_click",
+        "kde_region_drag",
         "kde_media_list",
         "kde_media_inspect",
         "kde_media_control",
@@ -615,6 +709,58 @@ def test_mcp_routes_explicit_private_session_id_without_default_lookup() -> None
         "data": {"target": {"kind": session_id}},
     }
     assert FakeOperations.selected_sessions == [session_id]
+
+
+def test_mcp_region_click_requires_explicit_target_and_uses_region_local_point() -> None:
+    server = _server()
+    session_id = "agent-123456789abc"
+
+    result = asyncio.run(
+        server.call_tool(
+            "kde_region_click",
+            {
+                "session": session_id,
+                "region_id": "region-0123456789ab",
+                "x": 12,
+                "y": 34,
+                "button": "right",
+            },
+        )
+    )
+
+    assert isinstance(result, CallToolResult)
+    assert result.isError is False
+    assert result.structuredContent["data"] == {
+        "target": {"kind": session_id},
+        "region_id": "region-0123456789ab",
+        "point": [12, 34],
+        "button": "right",
+    }
+    assert FakeOperations.selected_sessions == [session_id]
+
+
+def test_mcp_region_observe_embeds_cropped_screenshot() -> None:
+    server = _server()
+
+    result = asyncio.run(
+        server.call_tool(
+            "kde_region_observe",
+            {
+                "session": "user-desktop",
+                "region_id": "region-0123456789ab",
+            },
+        )
+    )
+
+    assert isinstance(result, CallToolResult)
+    assert result.isError is False
+    assert len(result.content) == 2
+    assert result.structuredContent["data"]["screenshot"] == {
+        "path": None,
+        "width": 1,
+        "height": 1,
+        "image_embedded": True,
+    }
 
 
 def test_mcp_media_control_requires_and_uses_explicit_session() -> None:

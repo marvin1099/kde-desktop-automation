@@ -81,6 +81,23 @@ class FakeBackend:
     ) -> dict[str, object]:
         return {"path": str(output), "width": session.width, "height": session.height}
 
+    def screenshot_area(
+        self,
+        session: SessionRecord,
+        output: Path,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        overwrite: bool,
+    ) -> dict[str, object]:
+        return {
+            "path": str(output),
+            "logical_area": {"x": x, "y": y, "width": width, "height": height},
+            "overwrite": overwrite,
+        }
+
     def screenshot_window(
         self,
         session: SessionRecord,
@@ -725,6 +742,28 @@ def test_private_screenshot_includes_target_and_shared_coordinate_space(
 
     assert capture["target"] == {"kind": "agent-session", "session_id": session.session_id}
     assert capture["coordinate_space"] == "screenshot-pixels"
+
+
+def test_private_area_screenshot_keeps_area_and_target(
+    manager: SessionManager,
+    tmp_path: Path,
+) -> None:
+    session = manager.create_agent_session("region-screenshot", 1280, 800)
+
+    capture = manager.screenshot_area(
+        session.session_id,
+        tmp_path / "region.png",
+        x=20,
+        y=30,
+        width=400,
+        height=300,
+        overwrite=True,
+    )
+
+    assert capture["target"] == {"kind": "agent-session", "session_id": session.session_id}
+    assert capture["coordinate_space"] == "screenshot-pixels"
+    assert capture["logical_area"] == {"x": 20, "y": 30, "width": 400, "height": 300}
+    assert capture["overwrite"] is True
 
 
 def test_private_selected_window_screenshot_reports_target_and_mode(

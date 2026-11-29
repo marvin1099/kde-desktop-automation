@@ -68,14 +68,36 @@ def capture_window(
     )
 
 
+def capture_area(
+    output: Path,
+    *,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    env: Mapping[str, str],
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Capture one logical-desktop rectangle through the authorized Screenshot2 helper."""
+    return _capture_screenshot(
+        output,
+        env=env,
+        overwrite=overwrite,
+        expected_size=None,
+        mode="area",
+        area=(x, y, width, height),
+    )
+
+
 def _capture_screenshot(
     output: Path,
     *,
     env: Mapping[str, str],
     overwrite: bool,
     expected_size: tuple[int, int] | None,
-    mode: Literal["workspace", "window"],
+    mode: Literal["workspace", "window", "area"],
     window_id: str | None = None,
+    area: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
     helper_status = screenshot_helper_status(env)
     if helper_status["available"] is not True:
@@ -101,6 +123,20 @@ def _capture_screenshot(
         raise InteractionError(
             "invalid_window_id",
             "A window UUID is required for a selected-window screenshot.",
+        )
+    if mode == "area" and (
+        area is None
+        or any(type(value) is not int for value in area)
+        or not -(2**31) <= area[0] < 2**31
+        or not -(2**31) <= area[1] < 2**31
+        or not 1 <= area[2] <= 32_768
+        or not 1 <= area[3] <= 32_768
+        or area[2] * area[3] > _MAX_PNG_PIXELS
+    ):
+        raise InteractionError(
+            "invalid_screenshot_area",
+            "Screenshot area must have integer coordinates and positive bounded dimensions.",
+            details={"area": area},
         )
 
     destination = output.expanduser().absolute()
@@ -150,9 +186,28 @@ def _capture_screenshot(
     temporary = Path(temporary_name)
 
     try:
-        command = [helper, "capture-workspace" if mode == "workspace" else "capture-window"]
+        operation = {
+            "workspace": "capture-workspace",
+            "window": "capture-window",
+            "area": "capture-area",
+        }[mode]
+        command = [helper, operation]
         if window_id is not None:
             command.extend(("--window-id", window_id))
+        if area is not None:
+            area_x, area_y, area_width, area_height = area
+            command.extend(
+                (
+                    "--x",
+                    str(area_x),
+                    "--y",
+                    str(area_y),
+                    "--width",
+                    str(area_width),
+                    "--height",
+                    str(area_height),
+                )
+            )
         command.extend(("--output", str(temporary)))
         result = run_command(
             command,
@@ -211,10 +266,21 @@ def _capture_screenshot(
     capture["capture_mode"] = mode
     if window_id is not None:
         capture["window_id"] = window_id
+    if area is not None:
+        capture["logical_area"] = {
+            "x": area[0],
+            "y": area[1],
+            "width": area[2],
+            "height": area[3],
+        }
     return capture
 
 
-def _parse_helper_metadata(stdout: str, *, mode: Literal["workspace", "window"]) -> dict[str, Any]:
+def _parse_helper_metadata(
+    stdout: str,
+    *,
+    mode: Literal["workspace", "window", "area"],
+) -> dict[str, Any]:
     try:
         metadata = json.loads(stdout)
     except json.JSONDecodeError as exc:

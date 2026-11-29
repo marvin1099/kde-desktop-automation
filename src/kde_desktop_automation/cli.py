@@ -76,6 +76,13 @@ display_app = typer.Typer(
     help="Inspect displays in the selected session; choose it with --session before 'display'.",
     no_args_is_help=True,
 )
+region_app = typer.Typer(
+    help=(
+        "Create and use bounded views on a selected output; choose the desktop with "
+        "--session before 'region'."
+    ),
+    no_args_is_help=True,
+)
 media_app = typer.Typer(
     help=(
         "Inspect and control MPRIS media players in the selected session. "
@@ -105,6 +112,7 @@ app.add_typer(window_app, name="window")
 app.add_typer(input_app, name="input")
 app.add_typer(pointer_app, name="pointer")
 app.add_typer(display_app, name="display")
+app.add_typer(region_app, name="region")
 app.add_typer(media_app, name="media")
 app.add_typer(audio_app, name="audio")
 app.add_typer(power_app, name="power")
@@ -174,6 +182,165 @@ def observe(
 
     _run(
         action,
+        json_output=json_output,
+    )
+
+
+@region_app.command("create")
+def create_region(
+    ctx: Context,
+    display_name: str = typer.Argument(..., help="Exact output name from display list."),
+    x: int = typer.Argument(..., help="Region-local output x coordinate."),
+    y: int = typer.Argument(..., help="Region-local output y coordinate."),
+    width: int = typer.Argument(..., help="Region width in logical pixels."),
+    height: int = typer.Argument(..., help="Region height in logical pixels."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Create a reusable region reference within one named output."""
+    _run(
+        lambda: (
+            _operations(ctx).region_create(
+                display_name=display_name,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+            ),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
+@region_app.command("list")
+def list_regions(
+    ctx: Context,
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """List saved regions belonging to the selected desktop target."""
+    _run(lambda: (_operations(ctx).region_list(), []), json_output=json_output)
+
+
+@region_app.command("show")
+def show_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Show the current output and desktop geometry for one region."""
+    _run(lambda: (_operations(ctx).region_show(region_id), []), json_output=json_output)
+
+
+@region_app.command("delete")
+def delete_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Remove one saved region reference."""
+    _run(lambda: (_operations(ctx).region_delete(region_id), []), json_output=json_output)
+
+
+@region_app.command("observe")
+def observe_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    screenshot_output: Path = typer.Option(
+        ...,
+        "--screenshot-output",
+        help="Destination path for the cropped region PNG.",
+    ),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PNG."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Capture a cropped region and return only region-relevant window context."""
+    _run(
+        lambda: (
+            _operations(ctx).region_observe(
+                region_id,
+                screenshot_output=screenshot_output,
+                overwrite=overwrite,
+            ),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
+@region_app.command("click")
+def click_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    x: int = typer.Argument(..., help="Region-local horizontal logical pixel."),
+    y: int = typer.Argument(..., help="Region-local vertical logical pixel."),
+    button: MouseButton = typer.Option("left", "--button", help="Mouse button."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Click one point using coordinates relative to the selected region."""
+    _run(
+        lambda: (
+            _operations(ctx).region_click_at(region_id, x, y, button=button),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
+@region_app.command("drag")
+def drag_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    start_x: int = typer.Argument(..., help="Region-local horizontal start pixel."),
+    start_y: int = typer.Argument(..., help="Region-local vertical start pixel."),
+    end_x: int = typer.Argument(..., help="Region-local horizontal end pixel."),
+    end_y: int = typer.Argument(..., help="Region-local vertical end pixel."),
+    button: MouseButton = typer.Option("left", "--button", help="Mouse button held during drag."),
+    steps: int = typer.Option(
+        8,
+        min=1,
+        max=MAX_DRAG_STEPS,
+        help=f"Interpolated movement steps (1–{MAX_DRAG_STEPS}).",
+    ),
+    duration_ms: int = typer.Option(
+        DEFAULT_DRAG_DURATION_MS,
+        "--duration-ms",
+        min=0,
+        max=MAX_DRAG_DURATION_MS,
+        help="Time spent moving along the drag path (0 disables pacing).",
+    ),
+    hold_ms: int = typer.Option(
+        DEFAULT_DRAG_HOLD_MS,
+        "--hold-ms",
+        min=0,
+        max=MAX_DRAG_PAUSE_MS,
+        help="Time to hold the button at the start before movement.",
+    ),
+    end_pause_ms: int = typer.Option(
+        DEFAULT_DRAG_END_PAUSE_MS,
+        "--end-pause-ms",
+        min=0,
+        max=MAX_DRAG_PAUSE_MS,
+        help="Time to pause at the destination before releasing the button.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Drag using region-local coordinates; the full path stays within the region."""
+    _run(
+        lambda: (
+            _operations(ctx).region_drag(
+                region_id,
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                button=button,
+                steps=steps,
+                duration_ms=duration_ms,
+                hold_ms=hold_ms,
+                end_pause_ms=end_pause_ms,
+            ),
+            [],
+        ),
         json_output=json_output,
     )
 

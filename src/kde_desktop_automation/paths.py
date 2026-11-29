@@ -36,6 +36,7 @@ class RuntimePaths:
     sessions_root: Path
     homes_root: Path
     power_inhibitors_root: Path
+    regions_root: Path
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> RuntimePaths:
@@ -94,12 +95,14 @@ class RuntimePaths:
         app_state = state_home / "kde-desktop-automation"
         runtime_sessions = app_runtime / "sessions"
         power_inhibitors = app_runtime / "power-inhibitors"
+        regions = app_runtime / "regions"
         state_sessions = app_state / "sessions"
         homes = app_state / "homes"
         for directory in (
             app_runtime,
             runtime_sessions,
             power_inhibitors,
+            regions,
             app_state,
             state_sessions,
             homes,
@@ -112,6 +115,7 @@ class RuntimePaths:
             sessions_root=state_sessions,
             homes_root=homes,
             power_inhibitors_root=power_inhibitors,
+            regions_root=regions,
         )
 
     def for_session(self, session_id: str, *, create: bool = False) -> SessionPaths:

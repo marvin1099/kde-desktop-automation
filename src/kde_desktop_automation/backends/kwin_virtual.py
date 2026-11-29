@@ -52,6 +52,7 @@ from kde_desktop_automation.backends.kwin_window_management import (
 )
 from kde_desktop_automation.backends.screenshot_helper import copy_private_screenshot_registration
 from kde_desktop_automation.backends.screenshots import (
+    capture_area,
     capture_fullscreen,
     capture_window,
 )
@@ -906,6 +907,28 @@ class KWinVirtualBackend:
             env=self.environment(session),
             overwrite=overwrite,
             expected_size=(session.width, session.height),
+        )
+
+    def screenshot_area(
+        self,
+        session: SessionRecord,
+        output: Path,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        overwrite: bool,
+    ) -> dict[str, object]:
+        self._require_running(session)
+        return capture_area(
+            output,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            env=self.environment(session),
+            overwrite=overwrite,
         )
 
     def screenshot_window(

@@ -687,6 +687,7 @@ def test_live_capabilities_probe_window_service_and_report_focus_routing(
     assert result["capabilities"]["window.set_geometry"] is True
     assert result["capabilities"]["input.pointer_position"] is True
     assert result["capabilities"]["desktop.observe"] is True
+    assert result["capabilities"]["screenshot.area.capture"] is True
     assert result["capabilities"]["screenshot.window.capture"] is True
     assert result["capabilities"]["media.players"] is True
     assert result["capabilities"]["media.control"] is True
@@ -754,6 +755,50 @@ def test_live_screenshot_reports_target_and_common_pixel_coordinate_space(
 
     assert result["target"] == {"kind": "user-desktop"}
     assert result["coordinate_space"] == "screenshot-pixels"
+
+
+def test_live_area_screenshot_uses_requested_logical_desktop_rectangle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    calls = []
+
+    def capture_area(output, *, x, y, width, height, env, overwrite):
+        calls.append((output, x, y, width, height, env, overwrite))
+        return {
+            "path": str(output),
+            "width": width,
+            "height": height,
+            "logical_area": {"x": x, "y": y, "width": width, "height": height},
+            "capture_mode": "area",
+        }
+
+    monkeypatch.setattr(user_desktop, "capture_area", capture_area)
+
+    result = backend.screenshot_area(
+        tmp_path / "region.png",
+        x=-1920,
+        y=20,
+        width=400,
+        height=300,
+        overwrite=True,
+    )
+
+    assert calls == [
+        (
+            tmp_path / "region.png",
+            -1920,
+            20,
+            400,
+            300,
+            backend.environ,
+            True,
+        )
+    ]
+    assert result["target"] == {"kind": "user-desktop"}
+    assert result["capture_mode"] == "area"
+    assert result["logical_area"]["x"] == -1920
 
 
 def test_live_selected_window_screenshot_uses_requested_window_uuid(

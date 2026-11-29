@@ -17,8 +17,10 @@ be selected explicitly.
 - Create private virtual desktops and launch applications inside them.
 - Auto-stop private sessions after six hours by default; extend their lease,
   make one indefinite with `-1`, or stop it explicitly.
-- Observe windows, displays, pointer/focus context, and capture full-desktop
-  screenshots; the CLI and MCP can also capture individual windows directly.
+- Observe windows, displays, pointer/focus context, and capture full-desktop,
+  output-region, or individual-window screenshots.
+- Create reusable output-bound region handles for cropped observations and
+  region-local pointer clicks/drags, without changing window-ID controls.
 - Find, inspect, activate, minimize/restore, and place windows; send guarded
   keyboard/text input and coordinate clicks/drags.
 - Inspect and control MPRIS media players.

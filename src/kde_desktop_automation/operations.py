@@ -25,6 +25,7 @@ from kde_desktop_automation.backends.user_desktop import UserDesktopBackend
 from kde_desktop_automation.errors import InteractionError
 from kde_desktop_automation.paths import RuntimePaths
 from kde_desktop_automation.process import find_executable
+from kde_desktop_automation.regions import RegionStore
 from kde_desktop_automation.sessions import SessionManager
 
 USER_DESKTOP = "user-desktop"
@@ -42,11 +43,13 @@ class DesktopOperations:
         manager_factory: Callable[[], SessionManager] | None = None,
         user_desktop: UserDesktopBackend | None = None,
         user_desktop_factory: Callable[[], UserDesktopBackend] | None = None,
+        region_store: RegionStore | None = None,
         power_inhibitor_factory: (
             Callable[[Path, Mapping[str, str]], PowerInhibitorManager] | None
         ) = None,
     ) -> None:
         self._power_inhibitor_factory = power_inhibitor_factory or PowerInhibitorManager
+        self._region_store = region_store
         self._session_id: str | None
         self._manager: SessionManager | None
         self._user_desktop: UserDesktopBackend | None
@@ -459,12 +462,344 @@ class DesktopOperations:
             "displays": displays,
         }
 
+    def region_create(
+        self,
+        *,
+        display_name: str,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any]:
+        _validate_region_rectangle(x, y, width, height)
+        displays = self.display_list()["displays"]
+        display = _find_display(displays, display_name)
+        if x + width > display["width"] or y + height > display["height"]:
+            raise InteractionError(
+                "invalid_region_bounds",
+                "The requested region must fit entirely within its selected output.",
+                details={
+                    "display_name": display_name,
+                    "display": {
+                        "width": display["width"],
+                        "height": display["height"],
+                    },
+                    "region": {"x": x, "y": y, "width": width, "height": height},
+                },
+            )
+        record = self._regions().create(
+            target=self._region_target(),
+            display_name=display_name,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+        )
+        return self._public_region(record, display)
+
+    def region_list(self) -> dict[str, Any]:
+        records = self._regions().list(target=self._region_target())
+        return {
+            "target": self._target(),
+            "count": len(records),
+            "regions": [self._public_region(record) for record in records],
+        }
+
+    def region_show(self, region_id: str) -> dict[str, Any]:
+        record, display = self._resolve_region(region_id)
+        return self._public_region(record, display)
+
+    def region_observe(
+        self,
+        region_id: str,
+        *,
+        screenshot_output: Path,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Capture a region and return only the structured context intersecting it."""
+        record, display = self._resolve_region(region_id)
+        desktop_x = display["x"] + record["x"]
+        desktop_y = display["y"] + record["y"]
+        if self._user_desktop is not None:
+            screenshot = self._user_desktop.screenshot_area(
+                screenshot_output,
+                x=desktop_x,
+                y=desktop_y,
+                width=record["width"],
+                height=record["height"],
+                overwrite=overwrite,
+            )
+        else:
+            screenshot = self._private_manager().screenshot_area(
+                self._private_session_id(),
+                screenshot_output,
+                x=desktop_x,
+                y=desktop_y,
+                width=record["width"],
+                height=record["height"],
+                overwrite=overwrite,
+            )
+
+        region_bounds = {
+            "x": desktop_x,
+            "y": desktop_y,
+            "width": record["width"],
+            "height": record["height"],
+        }
+        windows_result = self.window_list()
+        windows = _windows_intersecting_region(windows_result["windows"], region_bounds)
+        active_window = next(
+            (window for window in windows_result["windows"] if window.get("active") is True),
+            None,
+        )
+        visible_window_ids = {window.get("window_id") for window in windows}
+        active_window_id = None if active_window is None else active_window.get("window_id")
+        active_window_in_region = (
+            None
+            if active_window is None
+            else active_window_id is not None and active_window_id in visible_window_ids
+        )
+        try:
+            pointer_position = self.pointer_position()
+            pointer_x, pointer_y = pointer_position.get("x"), pointer_position.get("y")
+            inside = (
+                _is_finite_number(pointer_x)
+                and _is_finite_number(pointer_y)
+                and desktop_x <= pointer_x < desktop_x + record["width"]
+                and desktop_y <= pointer_y < desktop_y + record["height"]
+            )
+            pointer: dict[str, Any] = {
+                "available": True,
+                "inside_region": bool(inside),
+            }
+            if inside:
+                pointer.update(
+                    {
+                        "x": pointer_x - desktop_x,
+                        "y": pointer_y - desktop_y,
+                        "coordinate_space": "region-local-logical-pixels",
+                    }
+                )
+        except InteractionError as exc:
+            pointer = {
+                "available": False,
+                "error": {"code": exc.code, "message": exc.message},
+            }
+
+        public_region = self._public_region(record, display)
+        screenshot_scale = screenshot.get("scale")
+        return {
+            "target": self._target(),
+            "region": public_region,
+            "snapshot_id": f"snapshot-{uuid4().hex}",
+            "observed_at": datetime.now(UTC).isoformat(),
+            "interaction_context": {
+                "keyboard_focus_window_id": (
+                    active_window_id if active_window_in_region is True else None
+                ),
+                "keyboard_focus_window_in_region": active_window_in_region,
+                "focus_semantics": (
+                    "KWin active window; its ID is included only when it intersects this region"
+                ),
+                "pointer": pointer,
+            },
+            "window_count": len(windows),
+            "windows": windows,
+            "display_count": 1,
+            "displays": [display],
+            "screenshot": screenshot,
+            "screenshot_mapping": {
+                "status": "region_capture",
+                "screenshot_space": "screenshot-pixels",
+                "region_space": "region-local-logical-pixels",
+                "region_origin": {"x": desktop_x, "y": desktop_y},
+                "scale": screenshot_scale,
+                "screenshot_pixels_per_logical_pixel": screenshot_scale,
+            },
+            "limitations": [
+                (
+                    "Only windows intersecting this region are included; child controls are not "
+                    "exposed."
+                ),
+                (
+                    "The original window frame is retained as desktop_geometry; pointer "
+                    "coordinates are region-local."
+                ),
+                "Screenshot, window, and pointer data are sampled sequentially, not atomically.",
+            ],
+        }
+
+    def region_delete(self, region_id: str) -> dict[str, Any]:
+        record = self._regions().get(region_id)
+        self._require_region_target(record)
+        self._regions().delete(region_id)
+        return {
+            "target": self._target(),
+            "region_id": region_id,
+            "deleted": True,
+        }
+
+    def region_click_at(
+        self,
+        region_id: str,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+    ) -> dict[str, Any]:
+        record, display = self._resolve_region(region_id)
+        _validate_region_point(record, x, y)
+        desktop_x = display["x"] + record["x"] + x
+        desktop_y = display["y"] + record["y"] + y
+        result = self.input_click_at(desktop_x, desktop_y, button=button)
+        return result | {
+            "region_id": region_id,
+            "region_local_point": {"x": x, "y": y},
+            "desktop_point": {"x": desktop_x, "y": desktop_y},
+        }
+
+    def region_drag(
+        self,
+        region_id: str,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        *,
+        button: str = "left",
+        steps: int = 8,
+        duration_ms: int = DEFAULT_DRAG_DURATION_MS,
+        hold_ms: int = DEFAULT_DRAG_HOLD_MS,
+        end_pause_ms: int = DEFAULT_DRAG_END_PAUSE_MS,
+    ) -> dict[str, Any]:
+        record, display = self._resolve_region(region_id)
+        _validate_region_point(record, start_x, start_y)
+        _validate_region_point(record, end_x, end_y)
+        origin_x = display["x"] + record["x"]
+        origin_y = display["y"] + record["y"]
+        result = self.input_drag(
+            origin_x + start_x,
+            origin_y + start_y,
+            origin_x + end_x,
+            origin_y + end_y,
+            button=button,
+            steps=steps,
+            duration_ms=duration_ms,
+            hold_ms=hold_ms,
+            end_pause_ms=end_pause_ms,
+        )
+        return result | {
+            "region_id": region_id,
+            "region_local_path": {
+                "start": {"x": start_x, "y": start_y},
+                "end": {"x": end_x, "y": end_y},
+            },
+            "desktop_path": {
+                "start": {"x": origin_x + start_x, "y": origin_y + start_y},
+                "end": {"x": origin_x + end_x, "y": origin_y + end_y},
+            },
+        }
+
     def screenshot(self, output: Path, *, overwrite: bool = False) -> dict[str, Any]:
         if self._user_desktop is not None:
             return self._user_desktop.screenshot(output, overwrite=overwrite)
         return self._private_manager().screenshot(
             self._private_session_id(), output, overwrite=overwrite
         )
+
+    def _regions(self) -> RegionStore:
+        if self._region_store is None:
+            if self._manager is not None:
+                root = self._manager.paths.regions_root
+            else:
+                root = RuntimePaths.from_environment().regions_root
+            self._region_store = RegionStore(root)
+        return self._region_store
+
+    def _region_target(self) -> str:
+        return USER_DESKTOP if self._user_desktop is not None else self._private_session_id()
+
+    def _require_region_target(self, record: dict[str, Any]) -> None:
+        expected = self._region_target()
+        if record.get("target") != expected:
+            raise InteractionError(
+                "region_target_mismatch",
+                "The region belongs to a different desktop target.",
+                details={
+                    "region_id": record.get("region_id"),
+                    "expected_target": expected,
+                    "actual_target": record.get("target"),
+                },
+            )
+
+    def _resolve_region(
+        self,
+        region_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        record = self._regions().get(region_id)
+        self._require_region_target(record)
+        displays = self.display_list()["displays"]
+        try:
+            display = _find_display(displays, record["display_name"])
+        except InteractionError as exc:
+            if exc.code != "display_not_found":
+                raise
+            raise InteractionError(
+                "stale_region",
+                "The output associated with this region is no longer available.",
+                details={"region_id": region_id, "display_name": record["display_name"]},
+            ) from exc
+        if (
+            record["x"] + record["width"] > display["width"]
+            or record["y"] + record["height"] > display["height"]
+        ):
+            raise InteractionError(
+                "stale_region",
+                "The region no longer fits within its output's current geometry.",
+                details={
+                    "region_id": region_id,
+                    "display_name": record["display_name"],
+                    "region": {
+                        "x": record["x"],
+                        "y": record["y"],
+                        "width": record["width"],
+                        "height": record["height"],
+                    },
+                    "display": {
+                        "width": display["width"],
+                        "height": display["height"],
+                    },
+                },
+            )
+        return record, display
+
+    def _public_region(
+        self,
+        record: dict[str, Any],
+        display: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._require_region_target(record)
+        result: dict[str, Any] = {
+            "region_id": record["region_id"],
+            "target": self._target(),
+            "display_name": record["display_name"],
+            "geometry": {
+                "x": record["x"],
+                "y": record["y"],
+                "width": record["width"],
+                "height": record["height"],
+                "coordinate_space": "display-local-logical-pixels",
+            },
+        }
+        if display is not None:
+            result["desktop_geometry"] = {
+                "x": display["x"] + record["x"],
+                "y": display["y"] + record["y"],
+                "width": record["width"],
+                "height": record["height"],
+                "coordinate_space": "logical-desktop-pixels",
+            }
+        return result
 
     def screenshot_window(
         self,
@@ -838,6 +1173,113 @@ def _is_finite_number(value: Any) -> bool:
         return isfinite(float(value))
     except (OverflowError, ValueError):
         return False
+
+
+def _validate_region_rectangle(x: int, y: int, width: int, height: int) -> None:
+    if any(type(value) is not int for value in (x, y, width, height)):
+        raise InteractionError(
+            "invalid_region_geometry",
+            "Region coordinates and dimensions must be integers.",
+        )
+    if (
+        x < 0
+        or y < 0
+        or width < 1
+        or height < 1
+        or width > 32_768
+        or height > 32_768
+        or width * height > 16_777_216
+    ):
+        raise InteractionError(
+            "invalid_region_geometry",
+            "Region geometry must be positive, non-negative in origin, and within size limits.",
+            details={"x": x, "y": y, "width": width, "height": height},
+        )
+
+
+def _find_display(displays: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    matches = [display for display in displays if display.get("name") == name]
+    if not matches:
+        raise InteractionError(
+            "display_not_found",
+            "No output with the requested name exists in the selected desktop.",
+            details={"display_name": name},
+        )
+    if len(matches) != 1:
+        raise InteractionError(
+            "display_ambiguous",
+            "More than one output has the requested name.",
+            details={"display_name": name},
+        )
+    display = matches[0]
+    if any(type(display.get(field)) is not int for field in ("x", "y", "width", "height")):
+        raise InteractionError(
+            "invalid_backend_data",
+            "The selected output has invalid logical geometry.",
+            details={"display_name": name},
+        )
+    return display
+
+
+def _validate_region_point(record: dict[str, Any], x: int, y: int) -> None:
+    if type(x) is not int or type(y) is not int:
+        raise InteractionError(
+            "invalid_region_coordinate",
+            "Region-local pointer coordinates must be integers.",
+        )
+    if not (0 <= x < record["width"] and 0 <= y < record["height"]):
+        raise InteractionError(
+            "region_coordinate_out_of_bounds",
+            "The pointer coordinate must lie inside the selected region.",
+            details={
+                "region_id": record["region_id"],
+                "point": {"x": x, "y": y},
+                "region_size": {"width": record["width"], "height": record["height"]},
+            },
+        )
+
+
+def _windows_intersecting_region(
+    windows: list[dict[str, Any]],
+    region: dict[str, int],
+) -> list[dict[str, Any]]:
+    region_right = region["x"] + region["width"]
+    region_bottom = region["y"] + region["height"]
+    visible: list[dict[str, Any]] = []
+    for window in windows:
+        geometry = window.get("geometry")
+        if (
+            not isinstance(geometry, dict)
+            or geometry.get("coordinate_space") != "logical-desktop-pixels"
+        ):
+            continue
+        values = [geometry.get(field) for field in ("x", "y", "width", "height")]
+        if not all(_is_finite_number(value) for value in values):
+            continue
+        x, y, width, height = (float(cast(int | float, value)) for value in values)
+        if width <= 0 or height <= 0:
+            continue
+        left = max(x, region["x"])
+        top = max(y, region["y"])
+        right = min(x + width, region_right)
+        bottom = min(y + height, region_bottom)
+        if left >= right or top >= bottom:
+            continue
+        visible_geometry = {
+            "x": left - region["x"],
+            "y": top - region["y"],
+            "width": right - left,
+            "height": bottom - top,
+            "coordinate_space": "region-local-logical-pixels",
+        }
+        visible.append(
+            window
+            | {
+                "desktop_geometry": geometry,
+                "geometry": visible_geometry,
+            }
+        )
+    return visible
 
 
 def _display_for_point(

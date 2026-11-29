@@ -155,6 +155,7 @@ class SessionRecord:
             "capabilities": {
                 "display.inspect": True,
                 "screenshot.capture": screenshot_helper_ready(),
+                "screenshot.area.capture": screenshot_helper_ready(),
                 "screenshot.window.capture": window_management_available
                 and screenshot_helper_ready(),
                 "window.list": window_management_available,

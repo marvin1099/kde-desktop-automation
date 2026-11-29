@@ -7,6 +7,7 @@ import pytest
 
 from kde_desktop_automation.errors import InteractionError
 from kde_desktop_automation.operations import DesktopOperations
+from kde_desktop_automation.regions import RegionStore
 
 
 class FakeManager:
@@ -116,10 +117,22 @@ class FakeUserDesktop:
         self.calls: list[tuple[str, ...]] = []
         self.active_window_id: str | None = None
         self.window_identity = {"app_id": "org.kde.kate", "pid": 1234}
+        self.display_geometry = {
+            "name": "DP-1",
+            "x": 0,
+            "y": 0,
+            "width": 1920,
+            "height": 1080,
+        }
+        self.windows: list[dict[str, Any]] = []
 
     def list_windows(self) -> dict[str, Any]:
         self.calls.append(("list_windows",))
-        return {"target": {"kind": "user-desktop"}, "count": 0, "windows": []}
+        return {
+            "target": {"kind": "user-desktop"},
+            "count": len(self.windows),
+            "windows": self.windows,
+        }
 
     def click_at(self, x: int, y: int, button: str = "left") -> dict[str, Any]:
         self.calls.append(("click_at", x, y, button))
@@ -201,13 +214,35 @@ class FakeUserDesktop:
             "coordinate_space": "screenshot-pixels",
         }
 
+    def screenshot_area(
+        self,
+        output: Path,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        self.calls.append(("screenshot_area", str(output), x, y, width, height, overwrite))
+        output.write_bytes(b"cropped")
+        return {
+            "target": {"kind": "user-desktop"},
+            "path": str(output),
+            "capture_mode": "area",
+            "logical_area": {"x": x, "y": y, "width": width, "height": height},
+            "width": width,
+            "height": height,
+            "scale": 1.0,
+        }
+
     def pointer_position(self):
         self.calls.append(("pointer_position",))
         return {"x": 15, "y": 25}
 
     def list_displays(self):
         self.calls.append(("list_displays",))
-        return [{"name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080}]
+        return [self.display_geometry]
 
 
 def test_private_default_target_is_resolved_without_live_desktop_fallback(monkeypatch) -> None:
@@ -239,6 +274,218 @@ def test_missing_private_default_fails_closed(monkeypatch) -> None:
 
     assert error.value.code == "private_default_session_unset"
     assert live_desktop.calls == []
+
+
+def test_region_click_uses_region_local_coordinates_and_checks_bounds(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.display_geometry["x"] = -1920
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create(
+        display_name="DP-1",
+        x=25,
+        y=40,
+        width=300,
+        height=200,
+    )
+
+    operations.region_click_at(region["region_id"], 3, 4)
+
+    assert backend.calls == [
+        ("list_displays",),
+        ("list_displays",),
+        ("click_at", -1892, 44, "left"),
+    ]
+    with pytest.raises(InteractionError) as error:
+        operations.region_click_at(region["region_id"], 300, 4)
+    assert error.value.code == "region_coordinate_out_of_bounds"
+    with pytest.raises(InteractionError) as error:
+        operations.region_create(
+            display_name="DP-1",
+            x=1900,
+            y=0,
+            width=21,
+            height=10,
+        )
+    assert error.value.code == "invalid_region_bounds"
+
+    # Existing desktop-global coordinates remain unchanged by the region feature.
+    operations.input_click_at(10, 20)
+    assert backend.calls[-1] == ("click_at", 10, 20, "left")
+
+
+def test_region_observe_captures_only_the_region_and_localizes_pointer(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.windows = [
+        {
+            "window_id": "window-inside",
+            "active": True,
+            "geometry": {
+                "x": 20,
+                "y": 30,
+                "width": 20,
+                "height": 10,
+                "coordinate_space": "logical-desktop-pixels",
+            },
+        },
+        {
+            "window_id": "window-outside",
+            "geometry": {
+                "x": 200,
+                "y": 300,
+                "width": 20,
+                "height": 10,
+                "coordinate_space": "logical-desktop-pixels",
+            },
+        },
+    ]
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create(
+        display_name="DP-1",
+        x=10,
+        y=20,
+        width=100,
+        height=80,
+    )
+
+    observed = operations.region_observe(
+        region["region_id"],
+        screenshot_output=tmp_path / "region.png",
+    )
+
+    assert observed["region"]["region_id"] == region["region_id"]
+    assert observed["interaction_context"]["keyboard_focus_window_in_region"] is True
+    assert observed["interaction_context"]["keyboard_focus_window_id"] == "window-inside"
+    assert observed["interaction_context"]["pointer"] == {
+        "available": True,
+        "inside_region": True,
+        "x": 5,
+        "y": 5,
+        "coordinate_space": "region-local-logical-pixels",
+    }
+    assert observed["window_count"] == 1
+    assert observed["windows"][0]["window_id"] == "window-inside"
+    assert observed["windows"][0]["geometry"] == {
+        "x": 10.0,
+        "y": 10.0,
+        "width": 20.0,
+        "height": 10.0,
+        "coordinate_space": "region-local-logical-pixels",
+    }
+    assert observed["windows"][0]["desktop_geometry"]["x"] == 20
+    assert ("screenshot_area", str(tmp_path / "region.png"), 10, 20, 100, 80, False) in (
+        backend.calls
+    )
+    assert (tmp_path / "region.png").read_bytes() == b"cropped"
+
+
+def test_region_handle_can_be_reused_listed_and_deleted_across_operations(tmp_path) -> None:
+    region_root = tmp_path / "regions"
+    backend = FakeUserDesktop()
+    creator = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(region_root),
+    )
+    region = creator.region_create(
+        display_name="DP-1",
+        x=5,
+        y=7,
+        width=80,
+        height=60,
+    )
+    other_process_view = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(region_root),
+    )
+
+    assert other_process_view.region_list()["count"] == 1
+    assert other_process_view.region_show(region["region_id"])["desktop_geometry"] == {
+        "x": 5,
+        "y": 7,
+        "width": 80,
+        "height": 60,
+        "coordinate_space": "logical-desktop-pixels",
+    }
+    record = region_root / f"{region['region_id']}.json"
+    assert record.stat().st_mode & 0o777 == 0o600
+    assert other_process_view.region_delete(region["region_id"])["deleted"] is True
+
+    with pytest.raises(InteractionError) as error:
+        creator.region_show(region["region_id"])
+    assert error.value.code == "region_not_found"
+
+
+def test_private_region_is_bound_to_its_session_and_rejects_another_target(tmp_path) -> None:
+    store = RegionStore(tmp_path / "regions")
+    manager = FakeManager()
+    operations = DesktopOperations(
+        manager.default,
+        manager=manager,  # type: ignore[arg-type]
+        region_store=store,
+    )
+    region = operations.region_create(
+        display_name="Virtual-0",
+        x=100,
+        y=50,
+        width=300,
+        height=200,
+    )
+
+    operations.region_click_at(region["region_id"], 10, 20)
+
+    assert ("click", manager.default, 110, 70, "left") in manager.calls
+    other_target = DesktopOperations(
+        "agent-abcdef123456",
+        manager=FakeManager(),  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    with pytest.raises(InteractionError) as error:
+        other_target.region_click_at(region["region_id"], 10, 20)
+    assert error.value.code == "region_target_mismatch"
+
+
+def test_region_drag_translates_local_path_and_rejects_outside_endpoint(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.display_geometry.update({"x": 500, "y": -200})
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create(
+        display_name="DP-1",
+        x=40,
+        y=30,
+        width=100,
+        height=80,
+    )
+
+    operations.region_drag(region["region_id"], 0, 0, 99, 79, steps=4)
+
+    assert (
+        "drag_at",
+        540,
+        -170,
+        639,
+        -91,
+        "left",
+        4,
+        750,
+        100,
+        250,
+    ) in backend.calls
+    with pytest.raises(InteractionError) as error:
+        operations.region_drag(region["region_id"], 0, 0, 100, 79)
+    assert error.value.code == "region_coordinate_out_of_bounds"
 
 
 def test_explicit_live_target_never_constructs_private_manager(monkeypatch) -> None:
