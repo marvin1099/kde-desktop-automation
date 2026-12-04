@@ -67,6 +67,15 @@ and only windows intersecting the region. Regions simplify context and constrain
 pointer coordinates, but are not a security boundary. Window-ID tools remain
 unchanged and are not restricted by a region.
 
+Prefer a region sized to what you intend to control: after creating or entering
+a session, decide which windows the task needs and create a region covering a
+single window, several windows, or the rectangle they span, then drive them
+with the region observe/click/drag tools instead of whole-desktop screenshots
+and global coordinates. Keep a region within one output; when target windows
+span more than one output, use one region per output or pick the output holding
+the interactive controls. Recreate or widen the region only when the task moves
+or outgrows it.
+
 Input receipts always mean events were submitted to the compositor, never that
 an application received them. `kde_input_health_check` moves the pointer one
 logical pixel, reads the position back, and reports pointer and keyboard paths

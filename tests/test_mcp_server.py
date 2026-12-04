@@ -1317,6 +1317,8 @@ def test_mcp_instructions_state_live_desktop_safety() -> None:
     assert "not window-bound" in instructions
     assert "may change user focus" in instructions
     assert "without activating it" in instructions
+    assert "Prefer a region sized to what you intend to control" in instructions
+    assert "a single window, several windows, or the rectangle they span" in instructions
 
 
 def test_mcp_session_selector_is_not_implicit_for_any_server_mode() -> None:

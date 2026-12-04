@@ -193,6 +193,11 @@ capture API. It filters structured windows to those intersecting the region and
 reports their visible intersection in region-local coordinates; the pointer is
 reported locally only when it is inside the region. Region `click` and `drag`
 take region-local logical pixels and reject coordinates outside the rectangle.
+Prefer a region sized to what you intend to control: cover a single window,
+several windows, or the rectangle they span, and keep a region within one
+output — when windows span more than one output, use one region per output or
+pick the output holding the interactive controls. Recreate or widen the region
+only when the task moves or outgrows it.
 The output name anchors the region if a monitor's desktop origin moves; if the
 output disappears or shrinks so the rectangle no longer fits, the handle
 becomes stale and must be recreated. `region list`, `show`, and `delete` manage
