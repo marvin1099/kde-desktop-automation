@@ -801,6 +801,113 @@ def test_live_area_screenshot_uses_requested_logical_desktop_rectangle(
     assert result["logical_area"]["x"] == -1920
 
 
+def test_live_move_pointer_submits_motion_without_button_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        backend,
+        "list_displays",
+        lambda: [
+            {
+                "name": "DP-1",
+                "x": 0,
+                "y": 0,
+                "width": 1920,
+                "height": 1080,
+                "coordinate_space": "logical-desktop-pixels",
+            }
+        ],
+    )
+    moves: list[tuple[int, int]] = []
+
+    class FakeInput:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            pass
+
+        def move(self, x: int, y: int) -> InputReceipt:
+            moves.append((x, y))
+            return InputReceipt("move pointer to (30, 41)", 1, True)
+
+    monkeypatch.setattr(user_desktop, "KWinFakeInput", FakeInput)
+
+    result = backend.move_pointer(30, 41)
+
+    assert moves == [(30, 41)]
+    assert result["requested_point"] == {"x": 30, "y": 41, "space": "logical-desktop-pixels"}
+    assert result["events_submitted"] == 1
+    assert result["effect_verified"] is False
+
+
+def test_live_move_pointer_rejects_points_outside_every_display(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        backend,
+        "list_displays",
+        lambda: [
+            {
+                "name": "DP-1",
+                "x": 0,
+                "y": 0,
+                "width": 1920,
+                "height": 1080,
+                "coordinate_space": "logical-desktop-pixels",
+            }
+        ],
+    )
+    monkeypatch.setattr(user_desktop, "KWinFakeInput", _NeverInstantiated)
+
+    with pytest.raises(InteractionError) as error:
+        backend.move_pointer(99_999, 0)
+
+    assert error.value.code == "coordinates_out_of_bounds"
+
+
+class _NeverInstantiated:
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError("must not connect when coordinates are rejected")
+
+
+def test_live_active_window_query_is_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, commands = _backend(tmp_path, monkeypatch, active_ids=[WINDOW_ID])
+
+    result = backend.active_window()
+
+    assert result["target"] == {"kind": "user-desktop"}
+    assert result["window"]["window_id"] == WINDOW_ID
+    assert not any(command[1] == "windowactivate" for command in commands)
+
+
+def test_live_active_window_reports_none_when_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+
+    def unavailable() -> str:
+        raise InteractionError("active_window_unavailable", "No active window.")
+
+    monkeypatch.setattr(backend, "_active_window_id", unavailable)
+
+    result = backend.active_window()
+
+    assert result["window"] is None
+    assert result["target"] == {"kind": "user-desktop"}
+
+
 def test_live_selected_window_screenshot_uses_requested_window_uuid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

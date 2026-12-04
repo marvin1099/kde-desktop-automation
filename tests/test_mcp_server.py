@@ -105,6 +105,21 @@ class FakeOperations:
     def pointer_position(self) -> dict[str, Any]:
         return {"target": {"kind": self.session}, "x": 12, "y": 34}
 
+    def window_active(self) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "window": {"window_id": "window-active", "active": True},
+            "note": "Read-only active-window query; no input was sent.",
+        }
+
+    def input_health_check(self) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "action": "input-health-check",
+            "pointer_delivery_verified": True,
+            "keyboard": {"delivery_verifiable": False},
+        }
+
     def capabilities(self) -> dict[str, Any]:
         return {"capabilities": {"screenshot.capture": self.screenshot_available}}
 
@@ -415,6 +430,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_window_list",
         "kde_window_find",
         "kde_window_wait",
+        "kde_window_active",
         "kde_window_activate",
         "kde_window_set_minimized",
         "kde_window_set_fullscreen",
@@ -425,6 +441,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_click",
         "kde_input_click_at",
         "kde_input_drag",
+        "kde_input_health_check",
         "kde_pointer_position",
         "kde_display_list",
         "kde_region_create",
@@ -470,6 +487,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_window_find",
         "kde_window_wait",
         "kde_window_inspect",
+        "kde_window_active",
         "kde_window_activate",
         "kde_window_set_minimized",
         "kde_window_set_fullscreen",
@@ -480,6 +498,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_click",
         "kde_input_click_at",
         "kde_input_drag",
+        "kde_input_health_check",
         "kde_pointer_position",
         "kde_display_list",
         "kde_region_create",
@@ -761,6 +780,21 @@ def test_mcp_region_observe_embeds_cropped_screenshot() -> None:
         "height": 1,
         "image_embedded": True,
     }
+
+
+def test_mcp_active_window_query_and_health_check_use_explicit_session() -> None:
+    server = _server()
+    session_id = "agent-123456789abc"
+
+    active = asyncio.run(server.call_tool("kde_window_active", {"session": session_id}))
+    health = asyncio.run(server.call_tool("kde_input_health_check", {"session": session_id}))
+
+    assert isinstance(active, CallToolResult)
+    assert active.isError is False
+    assert active.structuredContent["data"]["window"]["window_id"] == "window-active"
+    assert FakeOperations.selected_sessions == [session_id, session_id]
+    assert health.structuredContent["data"]["pointer_delivery_verified"] is True
+    assert health.structuredContent["data"]["keyboard"]["delivery_verifiable"] is False
 
 
 def test_mcp_media_control_requires_and_uses_explicit_session() -> None:

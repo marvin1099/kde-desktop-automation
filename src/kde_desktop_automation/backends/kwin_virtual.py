@@ -391,7 +391,15 @@ class KWinVirtualBackend:
                 raise InteractionError(
                     "application_identity_failed",
                     "The launched process did not retain its private-session identity marker.",
-                    details={"pid": child.pid, "executable": executable},
+                    details={
+                        "pid": child.pid,
+                        "executable": executable,
+                        "retryable": True,
+                        "retry_hint": (
+                            "This identity check can fail transiently; one immediate retry "
+                            "is safe. Verify the application appears exactly once afterwards."
+                        ),
+                    },
                 )
         except (OSError, InteractionError) as exc:
             _stop_child(child)
@@ -401,7 +409,16 @@ class KWinVirtualBackend:
             raise InteractionError(
                 "application_identity_failed",
                 "Could not safely identify the launched application process.",
-                details={"pid": child.pid, "executable": executable, "reason": str(exc)},
+                details={
+                    "pid": child.pid,
+                    "executable": executable,
+                    "reason": str(exc),
+                    "retryable": True,
+                    "retry_hint": (
+                        "This identity check can fail transiently; one immediate retry is "
+                        "safe. Verify the application appears exactly once afterwards."
+                    ),
+                },
             ) from exc
         self._children[child.pid] = child
         return identity
@@ -656,6 +673,30 @@ class KWinVirtualBackend:
             reason=f"Session-scoped click in private session {session.session_id}.",
         ) as client:
             return client.click(x, y, button)
+
+    def move_pointer(self, session: SessionRecord, x: int, y: int) -> InputReceipt:
+        if not (0 <= x < session.width and 0 <= y < session.height):
+            raise InteractionError(
+                "coordinates_out_of_bounds",
+                "Pointer coordinates must be inside the private virtual output.",
+                details={"x": x, "y": y, "width": session.width, "height": session.height},
+            )
+        self._require_running(session)
+        socket_path = Path(session.runtime_dir) / session.wayland_display
+        with KWinFakeInput(
+            socket_path,
+            application_name="kde-desktop",
+            reason=f"Session-scoped pointer motion in private session {session.session_id}.",
+        ) as client:
+            return client.move(x, y)
+
+    def active_window(self, session: SessionRecord) -> dict[str, Any]:
+        """Read the private session's active window without sending any input."""
+        self._require_running(session)
+        windows = self.list_windows(session)
+        return {
+            "window": next((window for window in windows if window.get("active") is True), None)
+        }
 
     def drag(
         self,

@@ -67,6 +67,19 @@ and only windows intersecting the region. Regions simplify context and constrain
 pointer coordinates, but are not a security boundary. Window-ID tools remain
 unchanged and are not restricted by a region.
 
+Input receipts always mean events were submitted to the compositor, never that
+an application received them. `kde_input_health_check` moves the pointer one
+logical pixel, reads the position back, and reports pointer and keyboard paths
+separately; it sends no clicks or keys. `kde_window_active` returns the
+compositor's active window without sending input, so focus can be verified
+between steps. If submitted events never reach an application, suspect the
+remote input stack and restart it out-of-band; do not retry inputs blindly.
+Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
+`content_sha256` so stale or repeated frames are detectable, and rendered
+cursors inside nested viewers can desync from the real pointer reported by
+`kde_pointer_position`. `kde_desktop_observe` includes `session_lease` with a
+private session's remaining auto-stop time; extend it with `kde_session_extend`.
+
 `kde_desktop_observe` returns a fresh window/display/pointer snapshot and the
 screenshot image. Screenshot-pixel mapping is explicit when a single display is
 captured; composite multi-display mapping is reported as unavailable rather than
@@ -450,6 +463,19 @@ def create_mcp_server(
         return _invoke(lambda: desktop_operations(session).window_inspect(window_id))
 
     @server.tool(
+        name="kde_window_active",
+        description=(
+            "Read the selected target's active window without sending any input. Use it to "
+            "verify focus after actions; nested viewers report their own compositor window."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    def window_active(session: TargetSession) -> CallToolResult:
+        """Return the compositor's active window record, or null when none is active."""
+        return _invoke(lambda: desktop_operations(session).window_active())
+
+    @server.tool(
         name="kde_window_activate",
         description="Activate a selected window. user-desktop activation changes real user focus.",
         annotations=ToolAnnotations(destructiveHint=False, openWorldHint=True),
@@ -730,6 +756,22 @@ def create_mcp_server(
                 end_pause_ms=end_pause_ms,
             )
         )
+
+    @server.tool(
+        name="kde_input_health_check",
+        description=(
+            "Probe input paths: move the pointer one logical pixel, read the position back, "
+            "and report pointer and keyboard paths separately. Sends no clicks or keys and "
+            "restores the pointer. ok:true always means submitted, not delivered."
+        ),
+        annotations=ToolAnnotations(
+            destructiveHint=False, idempotentHint=True, openWorldHint=False
+        ),
+        structured_output=False,
+    )
+    def input_health_check(session: TargetSession) -> CallToolResult:
+        """Verify the pointer path by round-tripping a one-pixel motion."""
+        return _invoke(lambda: desktop_operations(session).input_health_check())
 
     @server.tool(
         name="kde_pointer_position",

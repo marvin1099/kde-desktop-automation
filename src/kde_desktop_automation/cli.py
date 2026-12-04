@@ -126,6 +126,15 @@ WindowMaximizedState = Literal["maximized", "restored"]
 MouseButton = Literal["left", "middle", "right"]
 
 
+@input_app.command("health-check")
+def input_health_check(
+    ctx: Context,
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Probe pointer/keyboard input paths; moves the pointer 1px and restores it."""
+    _run(lambda: (_operations(ctx).input_health_check(), []), json_output=json_output)
+
+
 @app.callback()
 def configure_target(
     ctx: Context,
@@ -575,6 +584,15 @@ def screenshot_window(
         ),
         json_output=json_output,
     )
+
+
+@window_app.command("active")
+def active_window(
+    ctx: Context,
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Read the selected target's active window without sending any input."""
+    _run(lambda: (_operations(ctx).window_active(), []), json_output=json_output)
 
 
 @window_app.command("activate")

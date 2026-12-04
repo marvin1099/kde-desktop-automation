@@ -56,6 +56,7 @@ Unix-user authority over session lifecycle.
 The current shared subset includes window list/find/wait/inspect/activate and
 reversible minimized-state changes; active-window-guarded key/text/normalized
 click input; global logical-coordinate click and bounded drag; display list,
+read-only active-window queries and a pointer-path input health check;
 output-bound region create/list/show/delete, cropped region observation, and
 region-local click/drag; screenshots, per-target capability reports, and MPRIS
 player list/inspect/control, dedicated relative and absolute seek, and bounded
@@ -121,6 +122,17 @@ target. Region observation captures only that area and filters windows to those
 intersecting it; region clicks/drags use local coordinates and enforce bounds.
 They reduce visual/structured context and are not security boundaries. Existing
 window-ID operations remain independent of regions.
+
+Input receipts report submission, not delivery: KWin exposes no acknowledgement,
+so the pointer health check round-trips a one-pixel motion to verify the pointer
+path separately and states plainly that keyboard delivery is only verifiable in
+the target application. `window active` queries the compositor's active window
+without sending input. Screenshots carry freshness metadata (captured_at,
+per-process capture_sequence, content_sha256) because stale frames and
+guest-rendered cursor sprites can otherwise mislead debugging; observe includes
+the private session's remaining lease so auto-stop is visible before it happens.
+If submitted events never reach an application, the documented diagnosis is the
+remote input stack — restart it out-of-band rather than retrying blindly.
 
 ## Session model and isolation
 

@@ -141,6 +141,12 @@ class FakeBackend:
     def click(self, session: SessionRecord, x: int, y: int, button: str) -> InputReceipt:
         return InputReceipt(f"click {button} at ({x}, {y})", 3, True)
 
+    def move_pointer(self, session: SessionRecord, x: int, y: int) -> InputReceipt:
+        return InputReceipt(f"move pointer to ({x}, {y})", 1, True)
+
+    def active_window(self, session: SessionRecord) -> dict[str, object]:
+        return {"window": {"window_id": "window-active", "active": True}}
+
     def drag(
         self,
         session: SessionRecord,
@@ -787,3 +793,31 @@ def test_private_selected_window_screenshot_reports_target_and_mode(
     assert capture["coordinate_space"] == "screenshot-pixels"
     assert capture["capture_mode"] == "window"
     assert capture["window_id"] == window_id
+
+
+def test_private_move_pointer_reports_requested_point_without_button_events(
+    manager: SessionManager,
+) -> None:
+    session = manager.create_agent_session("pointer-probe", 800, 600)
+
+    result = manager.move_pointer(session.session_id, 10, 20)
+
+    assert result["requested_point"] == {"x": 10, "y": 20, "space": "logical-desktop-pixels"}
+    assert result["events_submitted"] == 1
+    assert result["effect_verified"] is False
+
+    with pytest.raises(InteractionError) as error:
+        manager.move_pointer(session.session_id, 800, 600)
+
+    assert error.value.code == "coordinates_out_of_bounds"
+
+
+def test_private_active_window_returns_read_only_record(
+    manager: SessionManager,
+) -> None:
+    session = manager.create_agent_session("active-probe", 800, 600)
+
+    result = manager.active_window(session.session_id)
+
+    assert result["target"] == {"kind": "agent-session", "session_id": session.session_id}
+    assert result["window"]["window_id"] == "window-active"

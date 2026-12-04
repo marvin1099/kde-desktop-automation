@@ -56,6 +56,7 @@ def test_input_receipt_reports_submission_without_claiming_effect() -> None:
     assert payload["server_roundtrip_completed"] is True
     assert payload["effect_verified"] is False
     assert "does not acknowledge" in payload["note"]
+    assert "do not retry inputs blindly" in payload["note"]
 
     live_desktop = InputReceipt("key CTRL+S", 4, True).to_dict(
         session_id=None,
@@ -288,6 +289,27 @@ def test_pointer_click_requires_fake_input_v3() -> None:
         client.click(10, 20)
 
     assert connection.lib.calls == []
+
+
+def test_pointer_move_requires_fake_input_v3() -> None:
+    client, connection = _fake_client(version=2)
+
+    with pytest.raises(InteractionError, match="protocol version"):
+        client.move(10, 20)
+
+    assert connection.lib.calls == []
+
+
+def test_move_dispatches_one_absolute_motion_without_button_events() -> None:
+    client, connection = _fake_client()
+
+    receipt = client.move(12, 34)
+
+    assert connection.lib.calls == [(9, 6, (12 * 256, 34 * 256))]
+    assert connection.roundtrips == 1
+    assert receipt.action == "move pointer to (12, 34) logical output pixels"
+    assert receipt.events_submitted == 1
+    assert receipt.effect_verified is False
 
 
 def test_fake_input_request_opcodes_and_version_signatures_match_protocol() -> None:

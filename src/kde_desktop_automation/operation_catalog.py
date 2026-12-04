@@ -22,6 +22,7 @@ SHARED_OPERATION_CATALOG = (
     OperationSurface("window_find", ("window", "find"), "kde_window_find"),
     OperationSurface("window_wait", ("window", "wait"), "kde_window_wait"),
     OperationSurface("window_inspect", ("window", "inspect"), "kde_window_inspect"),
+    OperationSurface("window_active", ("window", "active"), "kde_window_active"),
     OperationSurface("window_activate", ("window", "activate"), "kde_window_activate"),
     OperationSurface(
         "window_set_minimized",
@@ -51,6 +52,11 @@ SHARED_OPERATION_CATALOG = (
     OperationSurface("input_click", ("input", "click"), "kde_input_click"),
     OperationSurface("input_click_at", ("input", "click-at"), "kde_input_click_at"),
     OperationSurface("input_drag", ("input", "drag"), "kde_input_drag"),
+    OperationSurface(
+        "input_health_check",
+        ("input", "health-check"),
+        "kde_input_health_check",
+    ),
     OperationSurface("display_list", ("display", "list"), "kde_display_list"),
     OperationSurface("region_create", ("region", "create"), "kde_region_create"),
     OperationSurface("region_list", ("region", "list"), "kde_region_list"),

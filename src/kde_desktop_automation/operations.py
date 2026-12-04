@@ -115,6 +115,16 @@ class DesktopOperations:
             return self._user_desktop.inspect_window(window_id)
         return self._private_manager().inspect_window(self._private_session_id(), window_id)
 
+    def window_active(self) -> dict[str, Any]:
+        """Read the selected target's active window without sending any input."""
+        if self._user_desktop is not None:
+            result = self._user_desktop.active_window()
+        else:
+            result = self._private_manager().active_window(self._private_session_id())
+        return result | {
+            "note": "Read-only active-window query; no input was sent.",
+        }
+
     def window_activate(
         self,
         window_id: str,
@@ -262,9 +272,14 @@ class DesktopOperations:
             "displays": displays,
             "screenshot": screenshot,
             "screenshot_mapping": mapping,
+            "session_lease": self._lease_info(),
             "limitations": [
                 "Accessibility elements and focused child controls are not currently exposed.",
                 "A screenshot-to-desktop transform is only returned for a single display.",
+                (
+                    "Screenshots may include rendered cursor sprites from nested viewers; "
+                    "the separate pointer field is the authoritative pointer location."
+                ),
             ],
         }
 
@@ -446,6 +461,83 @@ class DesktopOperations:
             end_pause_ms=end_pause_ms,
         )
 
+    def input_health_check(self) -> dict[str, Any]:
+        """Move the pointer one pixel, read the position back, and report input paths."""
+        result: dict[str, Any] = {
+            "target": self._target(),
+            "action": "input-health-check",
+            "semantics": {
+                "ok_means": (
+                    "input receipts report events submitted to the compositor, "
+                    "not delivery to an application"
+                ),
+            },
+            "troubleshooting": {
+                "submitted_but_application_unchanged": (
+                    "Suspect the remote input stack and restart it out-of-band; "
+                    "do not retry inputs blindly."
+                ),
+            },
+            "keyboard": {
+                "delivery_verifiable": False,
+                "note": (
+                    "There is no application-independent keyboard readback; verify typed "
+                    "text in the target application."
+                ),
+            },
+        }
+        try:
+            before = self.pointer_position()
+        except InteractionError as exc:
+            result["pointer"] = {
+                "available": False,
+                "error": {"code": exc.code, "message": exc.message},
+            }
+            result["pointer_delivery_verified"] = None
+            return result
+
+        pointer: dict[str, Any] = {"available": True, "before": before}
+        result["pointer"] = pointer
+        target = self._pointer_probe_target(before)
+        if target is None:
+            pointer["delivery_verified"] = None
+            pointer["note"] = (
+                "Pointer readback succeeded but no containing display was found; "
+                "motion was not submitted."
+            )
+            result["pointer_delivery_verified"] = None
+            return result
+
+        pointer["requested_move"] = target | {"space": "logical-desktop-pixels"}
+        try:
+            self._submit_pointer_move(target["x"], target["y"])
+        except InteractionError as exc:
+            pointer["error"] = {"code": exc.code, "message": exc.message}
+            result["pointer_delivery_verified"] = None
+            return result
+        try:
+            after_move = self.pointer_position()
+        except InteractionError as exc:
+            pointer["after_move_error"] = {"code": exc.code, "message": exc.message}
+            result["pointer_delivery_verified"] = None
+            return result
+        pointer["after_move"] = after_move
+        delivery_verified = (
+            after_move.get("x") == target["x"] and after_move.get("y") == target["y"]
+        )
+        pointer["delivery_verified"] = delivery_verified
+        result["pointer_delivery_verified"] = delivery_verified
+        try:
+            self._submit_pointer_move(before["x"], before["y"])
+            restored = self.pointer_position()
+            pointer["restored"] = restored
+            pointer["restore_verified"] = (
+                restored.get("x") == before["x"] and restored.get("y") == before["y"]
+            )
+        except InteractionError as exc:
+            pointer["restore_error"] = {"code": exc.code, "message": exc.message}
+        return result
+
     def display_list(self) -> dict[str, Any]:
         if self._user_desktop is not None:
             displays = self._user_desktop.list_displays()
@@ -616,6 +708,7 @@ class DesktopOperations:
                 "scale": screenshot_scale,
                 "screenshot_pixels_per_logical_pixel": screenshot_scale,
             },
+            "session_lease": self._lease_info(),
             "limitations": [
                 (
                     "Only windows intersecting this region are included; child controls are not "
@@ -715,6 +808,66 @@ class DesktopOperations:
                 root = RuntimePaths.from_environment().regions_root
             self._region_store = RegionStore(root)
         return self._region_store
+
+    def _submit_pointer_move(self, x: int, y: int) -> None:
+        if self._user_desktop is not None:
+            self._user_desktop.move_pointer(x, y)
+            return
+        self._private_manager().move_pointer(self._private_session_id(), x, y)
+
+    def _pointer_probe_target(self, position: dict[str, Any]) -> dict[str, int] | None:
+        """Return a one-pixel probe point that stays inside the pointer's display."""
+        x, y = position.get("x"), position.get("y")
+        if not (_is_finite_number(x) and _is_finite_number(y)):
+            return None
+        point_x = int(cast("int | float", x))
+        point_y = int(cast("int | float", y))
+        step_x, step_y = 1, 1
+        display_name = position.get("display_name")
+        if isinstance(display_name, str):
+            display = next(
+                (
+                    display
+                    for display in self.display_list()["displays"]
+                    if display.get("name") == display_name
+                ),
+                None,
+            )
+            if display is not None:
+                if point_x >= display["x"] + display["width"] - 1:
+                    step_x = -1
+                if point_y >= display["y"] + display["height"] - 1:
+                    step_y = -1
+        return {"x": point_x + step_x, "y": point_y + step_y}
+
+    def _lease_info(self) -> dict[str, Any] | None:
+        """Summarize the private session's remaining lease, or None for other targets."""
+        if self._user_desktop is not None:
+            return None
+        try:
+            record = self._private_manager().get_session(self._private_session_id())
+        except InteractionError:
+            return None
+        expires_at = record.get("expires_at")
+        lease_indefinite = record.get("lease_indefinite")
+        if expires_at is None and lease_indefinite is not True:
+            return None
+        remaining_seconds: int | None = None
+        if isinstance(expires_at, str):
+            try:
+                expiry = datetime.fromisoformat(expires_at)
+                remaining_seconds = max(0, int((expiry - datetime.now(UTC)).total_seconds()))
+            except ValueError:
+                remaining_seconds = None
+        return {
+            "expires_at": expires_at,
+            "lease_indefinite": lease_indefinite,
+            "remaining_seconds": remaining_seconds,
+            "extend": (
+                "kde_session_extend session_id=... duration_seconds=... in MCP, or "
+                "`kde-desktop session extend SESSION_ID --duration SECONDS` in the CLI"
+            ),
+        }
 
     def _region_target(self) -> str:
         return USER_DESKTOP if self._user_desktop is not None else self._private_session_id()

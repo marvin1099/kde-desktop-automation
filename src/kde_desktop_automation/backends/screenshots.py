@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import stat
 import struct
 import tempfile
+import threading
 import zlib
 from collections.abc import Mapping
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -32,6 +35,16 @@ _MAX_PNG_WIDTH = 7680
 _MAX_PNG_HEIGHT = 4320
 _MAX_PNG_PIXELS = 16_777_216
 _SCREENSHOT_TIMEOUT_SECONDS = 30.0
+_CAPTURE_SEQUENCE_LOCK = threading.Lock()
+_CAPTURE_SEQUENCE = 0
+
+
+def _next_capture_sequence() -> int:
+    """Return a per-process monotonically increasing screenshot sequence number."""
+    global _CAPTURE_SEQUENCE
+    with _CAPTURE_SEQUENCE_LOCK:
+        _CAPTURE_SEQUENCE += 1
+        return _CAPTURE_SEQUENCE
 
 
 def capture_fullscreen(
@@ -252,6 +265,15 @@ def _capture_screenshot(
             # The validated destination has already been installed atomically;
             # a leftover hidden temp is safer than reporting a false failure.
 
+    try:
+        content = destination.read_bytes()
+    except OSError as exc:
+        raise InteractionError(
+            "screenshot_unreadable",
+            "The captured screenshot could not be read to compute freshness metadata.",
+            details={"path": str(destination), "reason": str(exc)},
+        ) from exc
+
     capture = {
         "path": str(destination),
         "width": width,
@@ -262,6 +284,9 @@ def _capture_screenshot(
         "scale": metadata["scale"],
         "source": "kwin-screenshot2",
         "api": "org.kde.KWin.ScreenShot2",
+        "captured_at": datetime.now(UTC).isoformat(),
+        "capture_sequence": _next_capture_sequence(),
+        "content_sha256": hashlib.sha256(content).hexdigest(),
     }
     capture["capture_mode"] = mode
     if window_id is not None:

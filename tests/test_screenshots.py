@@ -2,6 +2,8 @@ import json
 import os
 import struct
 import zlib
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -247,3 +249,30 @@ def test_capture_area_uses_logical_rect_and_reports_cropped_image(tmp_path, monk
     assert result["capture_mode"] == "area"
     assert result["logical_area"] == {"x": -1920, "y": 40, "width": 300, "height": 200}
     assert (result["width"], result["height"], result["scale"]) == (450, 300, 1.5)
+
+
+def test_capture_reports_freshness_metadata_for_stale_frame_detection(
+    tmp_path, monkeypatch
+) -> None:
+    output_one = tmp_path / "first.png"
+    output_two = tmp_path / "second.png"
+    png = _png_image(10, 10)
+
+    def fake_run(argv, *, env, timeout):
+        Path(argv[-1]).write_bytes(png)
+        return CommandResult(tuple(argv), 0, '{"width": 10, "height": 10, "scale": 1.0}', "")
+
+    monkeypatch.setattr(screenshots, "run_command", fake_run)
+
+    first = screenshots.capture_fullscreen(output_one, env={})
+    second = screenshots.capture_window(
+        output_two,
+        window_id="c47d2ff5-2c5a-4a35-9d0f-5ff2e5a1b7a1",
+        env={},
+    )
+
+    assert first["capture_sequence"] < second["capture_sequence"]
+    assert first["content_sha256"] == sha256(png).hexdigest()
+    assert second["content_sha256"] == first["content_sha256"]
+    captured_at = datetime.fromisoformat(first["captured_at"])
+    assert datetime.now(UTC).replace(tzinfo=captured_at.tzinfo) - captured_at < timedelta(minutes=1)

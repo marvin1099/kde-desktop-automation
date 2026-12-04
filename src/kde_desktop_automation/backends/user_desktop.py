@@ -356,6 +356,43 @@ class UserDesktopBackend:
         }
         return data
 
+    def move_pointer(self, x: int, y: int) -> dict[str, Any]:
+        """Submit absolute pointer motion without pressing or releasing any button."""
+        _validate_integer_point(x, y)
+        displays = self.list_displays()
+        if not _point_is_on_display(x, y, displays):
+            raise InteractionError(
+                "coordinates_out_of_bounds",
+                "The global pointer coordinate is outside every listed display.",
+                details={"x": x, "y": y, "displays": displays},
+            )
+        with KWinFakeInput(
+            self.socket_path,
+            application_name="kde-desktop user-desktop",
+            reason="Explicit user-desktop pointer motion at logical desktop coordinates.",
+        ) as client:
+            receipt = client.move(x, y)
+        data = self._global_pointer_result(receipt, None, None)
+        data["requested_point"] = {
+            "x": x,
+            "y": y,
+            "space": "logical-desktop-pixels",
+        }
+        return data
+
+    def active_window(self) -> dict[str, Any]:
+        """Read the compositor's active window without sending any input."""
+        try:
+            active_id = self._active_window_id()
+        except InteractionError as exc:
+            if exc.code == "active_window_unavailable":
+                return {"target": {"kind": "user-desktop"}, "window": None}
+            raise
+        return {
+            "target": {"kind": "user-desktop"},
+            "window": self.inspect_window(active_id)["window"],
+        }
+
     def drag_at(
         self,
         start_x: int,

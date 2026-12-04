@@ -54,13 +54,21 @@ capability reports verify the helper and matching authorization declaration;
 KWin's actual authorization is still verified by a capture request. Restart
 private sessions created before installation so they receive the entry.
 
+Every capture reports freshness metadata: `captured_at` (UTC instant),
+`capture_sequence` (monotonic per server process), and `content_sha256` (image
+digest). Compare these between successive screenshots to detect stale, repeated,
+or unchanged frames instead of trusting appearance alone.
+
 `session create` prints the generated ID and starts a six-hour lease by default.
 The independent lease monitor stops the private compositor and its tracked
 applications at expiry, even when the CLI or MCP server has exited. Set
 `--duration -1` for an indefinite session; use `session extend SESSION_ID
 --duration SECONDS` to add time to a finite lease, or `--duration -1` to make it
 indefinite. A positive extension on an indefinite lease starts a finite lease
-from now. `session stop SESSION_ID` closes a session immediately.
+from now. `session stop SESSION_ID` closes a session immediately. For private
+targets, `observe` and region `observe` include a `session_lease` block with
+`remaining_seconds` until auto-stop and the exact extend command, so a
+mid-task expiry is visible before it happens.
 
 The isolated session is not a security sandbox: it runs as the current Unix user,
 though with a private home and session bus. Do not run untrusted applications in it.
@@ -291,6 +299,40 @@ from Dolphin into Kate. A paced drag opened the file in Kate; verification used
 the resulting Kate title and a fresh screenshot. This is ordinary pointer input,
 not a Dolphin/Kate-specific workflow. If a drop does not take, inspect the
 source/target surfaces and fresh desktop state before retrying.
+
+#### Verifying input delivery
+
+`input health-check` (MCP `kde_input_health_check`) probes the pointer path
+without any click or key: it moves the pointer one logical pixel inside its
+current display, reads the position back, and moves it back. The result reports
+`pointer_delivery_verified` plus the keyboard path, which has no
+application-independent readback and must be verified in the target application.
+Every input receipt means *submitted to the compositor*, never *delivered to an
+application*.
+
+If receipts report submitted events but the target application demonstrably
+changes nothing, suspect the remote end's input stack and restart it
+out-of-band (for example over SSH into the machine whose compositor receives
+the input). Do not retry inputs blindly: repeated submissions can land later as
+duplicated events. Use `window active` (MCP `kde_window_active`) — a read-only
+active-window query — to verify focus between steps without sending input, and
+compare screenshot `content_sha256`/`captured_at` values to distinguish fresh
+frames from stale ones. `session launch` failures of code
+`application_identity_failed` include `retryable: true` in their details; one
+immediate retry is safe, then verify the application appears exactly once.
+
+#### Nested desktop viewers
+
+When automating a nested desktop (a VM console or remote-desktop viewer window
+running inside the target), compositor window targeting stops at the viewer
+window itself. The nested UI inside it is ordinary pixels as far as the
+compositor is concerned: drive it with global pointer coordinates (`input
+click-at`/`drag`, or region-local clicks on a region created over the viewer)
+and keyboard input, which follows compositor focus. The active-window guard and
+`window active` see only the viewer window, not windows inside the guest. Verify
+in-guest effects through the guest's own state where possible, and remember that
+a guest-rendered cursor sprite can desync from the real pointer position;
+`pointer position` and the health check report the authoritative location.
 
 #### Targeted player example
 

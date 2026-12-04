@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -111,12 +112,25 @@ class FakeManager:
     def get_session(self, _session_id: str) -> dict[str, Any]:
         return self.capability_record
 
+    def active_window(self, session_id: str) -> dict[str, Any]:
+        self.calls.append(("active_window", session_id))
+        return {
+            "target": {"kind": "agent-session", "session_id": session_id},
+            "window": {"window_id": "window-active", "active": True},
+        }
+
+    def move_pointer(self, session_id: str, x: int, y: int):
+        self.calls.append(("move_pointer", session_id, x, y))
+        return (session_id, x, y)
+
 
 class FakeUserDesktop:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.active_window_id: str | None = None
         self.window_identity = {"app_id": "org.kde.kate", "pid": 1234}
+        self.pointer = {"x": 15, "y": 25}
+        self.move_ignored = False
         self.display_geometry = {
             "name": "DP-1",
             "x": 0,
@@ -238,7 +252,24 @@ class FakeUserDesktop:
 
     def pointer_position(self):
         self.calls.append(("pointer_position",))
-        return {"x": 15, "y": 25}
+        return dict(self.pointer)
+
+    def move_pointer(self, x: int, y: int):
+        self.calls.append(("move_pointer", x, y))
+        if not self.move_ignored:
+            self.pointer = {"x": x, "y": y}
+        return {"target": {"kind": "user-desktop"}, "requested_point": {"x": x, "y": y}}
+
+    def active_window(self) -> dict[str, Any]:
+        self.calls.append(("active_window",))
+        return {
+            "target": {"kind": "user-desktop"},
+            "window": (
+                None
+                if self.active_window_id is None
+                else {"window_id": self.active_window_id, "active": True}
+            ),
+        }
 
     def list_displays(self):
         self.calls.append(("list_displays",))
@@ -861,3 +892,120 @@ def test_power_inhibitor_operations_route_only_to_explicit_live_desktop(tmp_path
         ),
         ("release", "a" * 32),
     ]
+
+
+def test_input_health_check_moves_and_restores_the_pointer() -> None:
+    backend = FakeUserDesktop()
+    backend.pointer = {"x": 100, "y": 100}
+    operations = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    result = operations.input_health_check()
+
+    assert result["action"] == "input-health-check"
+    assert result["pointer_delivery_verified"] is True
+    assert result["pointer"]["before"] == {"x": 100, "y": 100, "display_name": "DP-1"}
+    assert result["pointer"]["requested_move"]["x"] == 101
+    assert result["pointer"]["after_move"]["x"] == 101
+    assert result["pointer"]["restore_verified"] is True
+    assert result["keyboard"]["delivery_verifiable"] is False
+    assert (
+        "the remote input stack" in result["troubleshooting"]["submitted_but_application_unchanged"]
+    )
+    assert ("move_pointer", 101, 101) in backend.calls
+    assert ("move_pointer", 100, 100) in backend.calls
+
+
+def test_input_health_check_reports_unverified_pointer_delivery() -> None:
+    backend = FakeUserDesktop()
+    backend.pointer = {"x": 50, "y": 50}
+    backend.move_ignored = True
+    operations = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    result = operations.input_health_check()
+
+    assert result["pointer_delivery_verified"] is False
+    assert result["pointer"]["after_move"]["x"] == 50
+
+
+def test_input_health_check_survives_unavailable_pointer_readback() -> None:
+    class NoPointerBackend(FakeUserDesktop):
+        def pointer_position(self):
+            self.calls.append(("pointer_position",))
+            raise InteractionError("pointer_unavailable", "kdotool is unavailable.")
+
+    backend = NoPointerBackend()
+    operations = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    result = operations.input_health_check()
+
+    assert result["pointer"]["available"] is False
+    assert result["pointer"]["error"]["code"] == "pointer_unavailable"
+    assert result["pointer_delivery_verified"] is None
+    assert result["keyboard"]["delivery_verifiable"] is False
+
+
+def test_input_health_check_probe_avoids_display_edges() -> None:
+    backend = FakeUserDesktop()
+    backend.pointer = {"x": 1919, "y": 1079}
+    operations = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    result = operations.input_health_check()
+
+    assert ("move_pointer", 1918, 1078) in backend.calls
+    assert result["pointer"]["requested_move"] == {
+        "x": 1918,
+        "y": 1078,
+        "space": "logical-desktop-pixels",
+    }
+
+
+def test_window_active_queries_the_active_window_without_input() -> None:
+    backend = FakeUserDesktop()
+    backend.active_window_id = "window-live"
+    operations = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    result = operations.window_active()
+
+    assert result["window"] == {"window_id": "window-live", "active": True}
+    assert result["note"] == "Read-only active-window query; no input was sent."
+    assert ("active_window",) in backend.calls
+
+    manager = FakeManager()
+    private = DesktopOperations(manager.default, manager=manager)  # type: ignore[arg-type]
+    private_result = private.window_active()
+
+    assert private_result["window"]["active"] is True
+    assert ("active_window", manager.default) in manager.calls
+
+
+def test_window_active_reports_none_when_no_window_is_active() -> None:
+    backend = FakeUserDesktop()
+    operations = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    result = operations.window_active()
+
+    assert result["window"] is None
+
+
+def test_private_observe_includes_remaining_lease_and_live_observe_omits_it() -> None:
+    manager = FakeManager()
+    manager.capability_record = {
+        **manager.capability_record,
+        "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+        "lease_indefinite": False,
+    }
+    live_operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=FakeUserDesktop(),  # type: ignore[arg-type]
+    )
+    private_operations = DesktopOperations(
+        manager.default,
+        manager=manager,  # type: ignore[arg-type]
+    )
+
+    assert live_operations.observe()["session_lease"] is None
+    lease = private_operations.observe()["session_lease"]
+
+    assert lease["lease_indefinite"] is False
+    assert 7_000 < lease["remaining_seconds"] <= 7_201
+    assert "kde_session_extend" in lease["extend"]

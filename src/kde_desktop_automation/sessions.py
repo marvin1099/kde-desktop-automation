@@ -100,6 +100,10 @@ class SessionBackend(Protocol):
 
     def click(self, session: SessionRecord, x: int, y: int, button: str) -> InputReceipt: ...
 
+    def move_pointer(self, session: SessionRecord, x: int, y: int) -> InputReceipt: ...
+
+    def active_window(self, session: SessionRecord) -> dict[str, Any]: ...
+
     def drag(
         self,
         session: SessionRecord,
@@ -936,6 +940,40 @@ class SessionManager:
     def pointer_position(self, session_id: str) -> dict[str, Any]:
         record = self._require_running(session_id)
         return self.backend.pointer_position(record) | {
+            "target": {"kind": "agent-session", "session_id": session_id}
+        }
+
+    def move_pointer(self, session_id: str, x: int, y: int) -> dict[str, Any]:
+        record = self._require_running(session_id)
+        if (
+            isinstance(x, bool)
+            or not isinstance(x, int)
+            or isinstance(y, bool)
+            or not isinstance(y, int)
+        ):
+            raise InteractionError(
+                "invalid_coordinates",
+                "Pointer coordinates must be integer logical output pixels.",
+                details={"x": x, "y": y},
+            )
+        if not (0 <= x < record.width and 0 <= y < record.height):
+            raise InteractionError(
+                "coordinates_out_of_bounds",
+                "Pointer coordinates must be inside the private virtual output.",
+                details={"x": x, "y": y, "width": record.width, "height": record.height},
+            )
+        receipt = self.backend.move_pointer(record, x, y)
+        result = receipt.to_dict(session_id=session_id, wayland_display=record.wayland_display)
+        result["requested_point"] = {
+            "x": x,
+            "y": y,
+            "space": "logical-desktop-pixels",
+        }
+        return _global_pointer_semantics(result)
+
+    def active_window(self, session_id: str) -> dict[str, Any]:
+        record = self._require_running(session_id)
+        return self.backend.active_window(record) | {
             "target": {"kind": "agent-session", "session_id": session_id}
         }
 

@@ -60,6 +60,59 @@ def _backend(
     return backend, clicks
 
 
+def test_private_move_pointer_and_active_window_read_without_button_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = {
+        "window_id": WINDOW_ID,
+        "app_id": "org.kde.kate",
+        "active": True,
+    }
+    backend = object.__new__(kwin_virtual.KWinVirtualBackend)
+    monkeypatch.setattr(backend, "_require_running", lambda _session: None)
+    monkeypatch.setattr(backend, "list_windows", lambda _session: [window])
+    motions: list[tuple[int, int]] = []
+
+    class FakeInput:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> FakeInput:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return
+
+        def move(self, x: int, y: int) -> InputReceipt:
+            motions.append((x, y))
+            return InputReceipt("move pointer to (10, 20)", 1, True)
+
+    monkeypatch.setattr(kwin_virtual, "KWinFakeInput", FakeInput)
+    session = _session()
+
+    receipt = backend.move_pointer(session, 10, 20)
+    active = backend.active_window(session)
+
+    assert motions == [(10, 20)]
+    assert receipt.events_submitted == 1
+    assert active["window"]["window_id"] == WINDOW_ID
+
+    with pytest.raises(InteractionError) as error:
+        backend.move_pointer(session, 800, 0)
+
+    assert error.value.code == "coordinates_out_of_bounds"
+
+
+def test_private_active_window_reports_none_without_active_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = object.__new__(kwin_virtual.KWinVirtualBackend)
+    monkeypatch.setattr(backend, "_require_running", lambda _session: None)
+    monkeypatch.setattr(backend, "list_windows", lambda _session: [])
+
+    assert backend.active_window(_session())["window"] is None
+
+
 @pytest.mark.parametrize(
     ("frame", "content", "basis", "expected"),
     [

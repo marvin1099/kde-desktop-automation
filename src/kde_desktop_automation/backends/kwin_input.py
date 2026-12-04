@@ -128,7 +128,8 @@ class InputReceipt:
                 "KWin's fake-input protocol does not acknowledge authorization or app delivery. "
                 "The request reached the selected Wayland server and is routed through compositor "
                 "focus; independently inspect a fresh screenshot or app state before treating it "
-                "as effective."
+                "as effective. If submitted events never reach an application, suspect the remote "
+                "input stack and restart it out-of-band; do not retry inputs blindly."
             ),
         }
 
@@ -445,6 +446,16 @@ class KWinFakeInput:
         return InputReceipt(
             action=f"click {button_name} at ({x}, {y}) logical output pixels",
             events_submitted=3,
+            server_roundtrip_completed=True,
+        )
+
+    def move(self, x: int, y: int) -> InputReceipt:
+        """Submit absolute pointer motion without pressing or releasing any button."""
+        self._require_fake_input(minimum_version=3, operation="pointer input")
+        self._request(9, ctypes.c_int32(_fixed(x)), ctypes.c_int32(_fixed(y)))
+        return InputReceipt(
+            action=f"move pointer to ({x}, {y}) logical output pixels",
+            events_submitted=1,
             server_roundtrip_completed=True,
         )
 
