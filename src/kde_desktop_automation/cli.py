@@ -126,6 +126,51 @@ WindowMaximizedState = Literal["maximized", "restored"]
 MouseButton = Literal["left", "middle", "right"]
 
 
+@input_app.command("key-down")
+def input_key_down(
+    ctx: Context,
+    chord: str = typer.Argument(..., help="Key or chord such as W or CTRL; left held down."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Press a key or chord at the current focus and leave it held."""
+    _run(lambda: (_operations(ctx).input_key_down(chord), []), json_output=json_output)
+
+
+@input_app.command("key-up")
+def input_key_up(
+    ctx: Context,
+    chord: str = typer.Argument(..., help="Same chord used for key-down."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Release a held key or chord."""
+    _run(lambda: (_operations(ctx).input_key_up(chord), []), json_output=json_output)
+
+
+@input_app.command("button-down")
+def input_button_down(
+    ctx: Context,
+    x: int = typer.Argument(..., help="Logical desktop x coordinate; negative origins are valid."),
+    y: int = typer.Argument(..., help="Logical desktop y coordinate; negative origins are valid."),
+    button: MouseButton = typer.Option("left", "--button", help="Mouse button to hold."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Move to a global logical pixel, press the button, and leave it held."""
+    _run(
+        lambda: (_operations(ctx).input_button_down(x, y, button=button), []),
+        json_output=json_output,
+    )
+
+
+@input_app.command("button-up")
+def input_button_up(
+    ctx: Context,
+    button: MouseButton = typer.Option("left", "--button", help="Held button to release."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Release a held pointer button without moving the pointer."""
+    _run(lambda: (_operations(ctx).input_button_up(button=button), []), json_output=json_output)
+
+
 @input_app.command("health-check")
 def input_health_check(
     ctx: Context,

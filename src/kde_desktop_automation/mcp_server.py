@@ -83,6 +83,11 @@ separately; it sends no clicks or keys. `kde_window_active` returns the
 compositor's active window without sending input, so focus can be verified
 between steps. If submitted events never reach an application, suspect the
 remote input stack and restart it out-of-band; do not retry inputs blindly.
+`kde_input_key_down`/`kde_input_key_up` and
+`kde_input_button_down`/`kde_input_button_up` split a key or click into press
+and release phases for games and menus that need holds; the button or key stays
+held until the matching up call. Always release explicitly, and never leave a
+session with a held input.
 Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 `content_sha256` so stale or repeated frames are detectable, and rendered
 cursors inside nested viewers can desync from the real pointer reported by
@@ -765,6 +770,70 @@ def create_mcp_server(
                 end_pause_ms=end_pause_ms,
             )
         )
+
+    @server.tool(
+        name="kde_input_key_down",
+        description=(
+            "Press a key or chord at the target's current keyboard focus and leave it held "
+            "until kde_input_key_up. For games and menus that need holds; no implicit release."
+        ),
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def input_key_down(
+        session: TargetSession,
+        chord: Annotated[str, Field(min_length=1, max_length=128)],
+    ) -> CallToolResult:
+        """Submit key press events only; modifiers press first."""
+        return _invoke(lambda: desktop_operations(session).input_key_down(chord))
+
+    @server.tool(
+        name="kde_input_key_up",
+        description="Release a key or chord previously held with kde_input_key_down.",
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def input_key_up(
+        session: TargetSession,
+        chord: Annotated[str, Field(min_length=1, max_length=128)],
+    ) -> CallToolResult:
+        """Submit key release events only; keys release before modifiers."""
+        return _invoke(lambda: desktop_operations(session).input_key_up(chord))
+
+    @server.tool(
+        name="kde_input_button_down",
+        description=(
+            "Move the pointer to a global logical-desktop pixel and press the button, leaving "
+            "it held until kde_input_button_up. For games and menus that need holds; may move "
+            "the pointer or change focus."
+        ),
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def input_button_down(
+        session: TargetSession,
+        x: LogicalCoordinate,
+        y: LogicalCoordinate,
+        button: Literal["left", "middle", "right"] = "left",
+    ) -> CallToolResult:
+        """Submit absolute motion plus a button press; the button stays held."""
+        return _invoke(lambda: desktop_operations(session).input_button_down(x, y, button=button))
+
+    @server.tool(
+        name="kde_input_button_up",
+        description=(
+            "Release a pointer button previously held with kde_input_button_down, without "
+            "moving the pointer."
+        ),
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def input_button_up(
+        session: TargetSession,
+        button: Literal["left", "middle", "right"] = "left",
+    ) -> CallToolResult:
+        """Submit the button release event only."""
+        return _invoke(lambda: desktop_operations(session).input_button_up(button=button))
 
     @server.tool(
         name="kde_input_health_check",

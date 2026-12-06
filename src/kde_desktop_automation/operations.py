@@ -538,6 +538,41 @@ class DesktopOperations:
             pointer["restore_error"] = {"code": exc.code, "message": exc.message}
         return result
 
+    def input_key_down(self, chord: str) -> dict[str, Any]:
+        """Press a key or chord at the target's current focus and leave it held."""
+        if self._user_desktop is not None:
+            return self._user_desktop.key_down(chord)
+        return self._private_manager().key_down(self._private_session_id(), chord)
+
+    def input_key_up(self, chord: str) -> dict[str, Any]:
+        """Release a held key or chord at the target's current focus."""
+        if self._user_desktop is not None:
+            return self._user_desktop.key_up(chord)
+        return self._private_manager().key_up(self._private_session_id(), chord)
+
+    def input_button_down(
+        self,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+    ) -> dict[str, Any]:
+        """Move to a global logical pixel and press the button, leaving it held."""
+        if self._user_desktop is not None:
+            return self._user_desktop.button_down(x, y, button=button)
+        return self._private_manager().button_down(
+            self._private_session_id(),
+            x,
+            y,
+            button,
+        )
+
+    def input_button_up(self, *, button: str = "left") -> dict[str, Any]:
+        """Release a held pointer button without moving the pointer."""
+        if self._user_desktop is not None:
+            return self._user_desktop.button_up(button=button)
+        return self._private_manager().button_up(self._private_session_id(), button)
+
     def display_list(self) -> dict[str, Any]:
         if self._user_desktop is not None:
             displays = self._user_desktop.list_displays()

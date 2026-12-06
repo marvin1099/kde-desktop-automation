@@ -22,7 +22,8 @@ be selected explicitly.
 - Create reusable output-bound region handles for cropped observations and
   region-local pointer clicks/drags, without changing window-ID controls.
 - Find, inspect, activate, minimize/restore, and place windows; send guarded
-  keyboard/text input and coordinate clicks/drags. Query the active window
+  keyboard/text input and coordinate clicks/drags. Hold keys or mouse buttons
+  via split down/up input for games and menus, query the active window
   read-only, and probe input paths with a pointer health check that reports
   what was actually verified versus merely submitted.
 - Inspect and control MPRIS media players.

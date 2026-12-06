@@ -459,6 +459,53 @@ class KWinFakeInput:
             server_roundtrip_completed=True,
         )
 
+    def button_down(self, x: int, y: int, button: str = "left") -> InputReceipt:
+        """Move to an absolute point and press the button, leaving it held."""
+        self._require_fake_input(minimum_version=3, operation="pointer input")
+        button_name, button_code = self._button(button)
+        self._request(9, ctypes.c_int32(_fixed(x)), ctypes.c_int32(_fixed(y)))
+        self._request(2, ctypes.c_uint32(button_code), ctypes.c_uint32(_KEY_STATE_PRESSED))
+        return InputReceipt(
+            action=f"press {button_name} at ({x}, {y}) logical output pixels",
+            events_submitted=2,
+            server_roundtrip_completed=True,
+        )
+
+    def button_up(self, button: str = "left") -> InputReceipt:
+        """Release a held button without moving the pointer."""
+        self._require_fake_input(minimum_version=3, operation="pointer input")
+        button_name, button_code = self._button(button)
+        self._request(2, ctypes.c_uint32(button_code), ctypes.c_uint32(_KEY_STATE_RELEASED))
+        return InputReceipt(
+            action=f"release {button_name} button",
+            events_submitted=1,
+            server_roundtrip_completed=True,
+        )
+
+    def key_down(self, chord: str) -> InputReceipt:
+        """Press a key or chord and leave it held; modifiers press first."""
+        pressed = [t for t in parse_key_chord(chord) if t[2] == _KEY_STATE_PRESSED]
+        self._require_fake_input(minimum_version=6, operation="layout-aware keyboard input")
+        for _name, keysym, state in pressed:
+            self._request(12, ctypes.c_uint32(keysym), ctypes.c_uint32(state))
+        return InputReceipt(
+            action=f"press key {chord.upper()}",
+            events_submitted=len(pressed),
+            server_roundtrip_completed=True,
+        )
+
+    def key_up(self, chord: str) -> InputReceipt:
+        """Release a held key or chord; keys release before modifiers."""
+        released = [t for t in parse_key_chord(chord) if t[2] == _KEY_STATE_RELEASED]
+        self._require_fake_input(minimum_version=6, operation="layout-aware keyboard input")
+        for _name, keysym, state in released:
+            self._request(12, ctypes.c_uint32(keysym), ctypes.c_uint32(state))
+        return InputReceipt(
+            action=f"release key {chord.upper()}",
+            events_submitted=len(released),
+            server_roundtrip_completed=True,
+        )
+
     def drag(
         self,
         start_x: int,

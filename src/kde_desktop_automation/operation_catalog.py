@@ -52,6 +52,10 @@ SHARED_OPERATION_CATALOG = (
     OperationSurface("input_click", ("input", "click"), "kde_input_click"),
     OperationSurface("input_click_at", ("input", "click-at"), "kde_input_click_at"),
     OperationSurface("input_drag", ("input", "drag"), "kde_input_drag"),
+    OperationSurface("input_key_down", ("input", "key-down"), "kde_input_key_down"),
+    OperationSurface("input_key_up", ("input", "key-up"), "kde_input_key_up"),
+    OperationSurface("input_button_down", ("input", "button-down"), "kde_input_button_down"),
+    OperationSurface("input_button_up", ("input", "button-up"), "kde_input_button_up"),
     OperationSurface(
         "input_health_check",
         ("input", "health-check"),

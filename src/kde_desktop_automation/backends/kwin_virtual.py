@@ -690,6 +690,60 @@ class KWinVirtualBackend:
         ) as client:
             return client.move(x, y)
 
+    def button_down(self, session: SessionRecord, x: int, y: int, button: str) -> InputReceipt:
+        if not (0 <= x < session.width and 0 <= y < session.height):
+            raise InteractionError(
+                "coordinates_out_of_bounds",
+                "Button-press coordinates must be inside the private virtual output.",
+                details={"x": x, "y": y, "width": session.width, "height": session.height},
+            )
+        self._require_running(session)
+        socket_path = Path(session.runtime_dir) / session.wayland_display
+        with KWinFakeInput(
+            socket_path,
+            application_name="kde-desktop",
+            reason=f"Session-scoped pointer button hold in private session {session.session_id}.",
+        ) as client:
+            return client.button_down(x, y, button)
+
+    def button_up(self, session: SessionRecord, button: str) -> InputReceipt:
+        self._require_running(session)
+        socket_path = Path(session.runtime_dir) / session.wayland_display
+        with KWinFakeInput(
+            socket_path,
+            application_name="kde-desktop",
+            reason=(
+                f"Session-scoped pointer button release after a hold in private "
+                f"session {session.session_id}."
+            ),
+        ) as client:
+            return client.button_up(button)
+
+    def key_down(self, session: SessionRecord, chord: str) -> InputReceipt:
+        self._require_running(session)
+        socket_path = Path(session.runtime_dir) / session.wayland_display
+        with KWinFakeInput(
+            socket_path,
+            application_name="kde-desktop",
+            reason=(
+                f"Session-scoped key press at the current focus in private "
+                f"session {session.session_id}."
+            ),
+        ) as client:
+            return client.key_down(chord)
+
+    def key_up(self, session: SessionRecord, chord: str) -> InputReceipt:
+        self._require_running(session)
+        socket_path = Path(session.runtime_dir) / session.wayland_display
+        with KWinFakeInput(
+            socket_path,
+            application_name="kde-desktop",
+            reason=(
+                f"Session-scoped key release after a hold in private session {session.session_id}."
+            ),
+        ) as client:
+            return client.key_up(chord)
+
     def active_window(self, session: SessionRecord) -> dict[str, Any]:
         """Read the private session's active window without sending any input."""
         self._require_running(session)

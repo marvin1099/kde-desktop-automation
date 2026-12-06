@@ -144,6 +144,18 @@ class FakeBackend:
     def move_pointer(self, session: SessionRecord, x: int, y: int) -> InputReceipt:
         return InputReceipt(f"move pointer to ({x}, {y})", 1, True)
 
+    def button_down(self, session: SessionRecord, x: int, y: int, button: str) -> InputReceipt:
+        return InputReceipt(f"press {button} at ({x}, {y})", 2, True)
+
+    def button_up(self, session: SessionRecord, button: str) -> InputReceipt:
+        return InputReceipt(f"release {button} button", 1, True)
+
+    def key_down(self, session: SessionRecord, chord: str) -> InputReceipt:
+        return InputReceipt(f"press key {chord.upper()}", 1, True)
+
+    def key_up(self, session: SessionRecord, chord: str) -> InputReceipt:
+        return InputReceipt(f"release key {chord.upper()}", 1, True)
+
     def active_window(self, session: SessionRecord) -> dict[str, object]:
         return {"window": {"window_id": "window-active", "active": True}}
 
@@ -821,3 +833,38 @@ def test_private_active_window_returns_read_only_record(
 
     assert result["target"] == {"kind": "agent-session", "session_id": session.session_id}
     assert result["window"]["window_id"] == "window-active"
+
+
+def test_private_key_holds_submit_press_and_release_phases_only(
+    manager: SessionManager,
+) -> None:
+    session = manager.create_agent_session("key-hold", 800, 600)
+
+    down = manager.key_down(session.session_id, "W")
+    up = manager.key_up(session.session_id, "W")
+
+    assert down["action"] == "press key W"
+    assert down["events_submitted"] == 1
+    assert down["target"]["session_id"] == session.session_id
+    assert up["action"] == "release key W"
+    assert up["events_submitted"] == 1
+
+
+def test_private_button_hold_reports_point_state_and_rejects_out_of_bounds(
+    manager: SessionManager,
+) -> None:
+    session = manager.create_agent_session("button-hold", 800, 600)
+
+    down = manager.button_down(session.session_id, 10, 20)
+    up = manager.button_up(session.session_id)
+
+    assert down["requested_point"] == {"x": 10, "y": 20, "space": "logical-desktop-pixels"}
+    assert down["button_state"] == "pressed"
+    assert down["events_submitted"] == 2
+    assert up["button_state"] == "released"
+    assert up["events_submitted"] == 1
+
+    with pytest.raises(InteractionError) as error:
+        manager.button_down(session.session_id, 800, 600)
+
+    assert error.value.code == "coordinates_out_of_bounds"

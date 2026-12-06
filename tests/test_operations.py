@@ -119,6 +119,22 @@ class FakeManager:
             "window": {"window_id": "window-active", "active": True},
         }
 
+    def button_down(self, session_id: str, x: int, y: int, button: str):
+        self.calls.append(("button_down", session_id, x, y, button))
+        return {"target": {"kind": "agent-session", "session_id": session_id}}
+
+    def button_up(self, session_id: str, button: str):
+        self.calls.append(("button_up", session_id, button))
+        return {"target": {"kind": "agent-session", "session_id": session_id}}
+
+    def key_down(self, session_id: str, chord: str):
+        self.calls.append(("key_down", session_id, chord))
+        return {"target": {"kind": "agent-session", "session_id": session_id}}
+
+    def key_up(self, session_id: str, chord: str):
+        self.calls.append(("key_up", session_id, chord))
+        return {"target": {"kind": "agent-session", "session_id": session_id}}
+
     def move_pointer(self, session_id: str, x: int, y: int):
         self.calls.append(("move_pointer", session_id, x, y))
         return (session_id, x, y)
@@ -270,6 +286,22 @@ class FakeUserDesktop:
                 else {"window_id": self.active_window_id, "active": True}
             ),
         }
+
+    def button_down(self, x: int, y: int, button: str = "left") -> dict[str, Any]:
+        self.calls.append(("button_down", x, y, button))
+        return {"target": {"kind": "user-desktop"}, "button_state": "pressed"}
+
+    def button_up(self, button: str = "left") -> dict[str, Any]:
+        self.calls.append(("button_up", button))
+        return {"target": {"kind": "user-desktop"}, "button_state": "released"}
+
+    def key_down(self, chord: str) -> dict[str, Any]:
+        self.calls.append(("key_down", chord))
+        return {"target": {"kind": "user-desktop"}, "key_state": "pressed"}
+
+    def key_up(self, chord: str) -> dict[str, Any]:
+        self.calls.append(("key_up", chord))
+        return {"target": {"kind": "user-desktop"}, "key_state": "released"}
 
     def list_displays(self):
         self.calls.append(("list_displays",))
@@ -985,6 +1017,38 @@ def test_window_active_reports_none_when_no_window_is_active() -> None:
     result = operations.window_active()
 
     assert result["window"] is None
+
+
+def test_key_and_button_holds_route_to_the_selected_target() -> None:
+    backend = FakeUserDesktop()
+    live = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    live.input_key_down("W")
+    live.input_key_up("W")
+    live.input_button_down(30, 41, button="right")
+    live.input_button_up(button="right")
+
+    assert backend.calls == [
+        ("key_down", "W"),
+        ("key_up", "W"),
+        ("button_down", 30, 41, "right"),
+        ("button_up", "right"),
+    ]
+
+    manager = FakeManager()
+    private = DesktopOperations(manager.default, manager=manager)  # type: ignore[arg-type]
+
+    private.input_key_down("CTRL")
+    private.input_key_up("CTRL")
+    private.input_button_down(5, 6)
+    private.input_button_up()
+
+    assert manager.calls == [
+        ("key_down", manager.default, "CTRL"),
+        ("key_up", manager.default, "CTRL"),
+        ("button_down", manager.default, 5, 6, "left"),
+        ("button_up", manager.default, "left"),
+    ]
 
 
 def test_private_observe_includes_remaining_lease_and_live_observe_omits_it() -> None:

@@ -55,7 +55,8 @@ Unix-user authority over session lifecycle.
 
 The current shared subset includes window list/find/wait/inspect/activate and
 reversible minimized-state changes; active-window-guarded key/text/normalized
-click input; global logical-coordinate click and bounded drag; display list,
+click input; global logical-coordinate click and bounded drag; split
+key/button down-up holds for games and menus; display list,
 read-only active-window queries and a pointer-path input health check;
 output-bound region create/list/show/delete, cropped region observation, and
 region-local click/drag; screenshots, per-target capability reports, and MPRIS

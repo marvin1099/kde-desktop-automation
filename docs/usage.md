@@ -305,6 +305,26 @@ the resulting Kate title and a fresh screenshot. This is ordinary pointer input,
 not a Dolphin/Kate-specific workflow. If a drop does not take, inspect the
 source/target surfaces and fresh desktop state before retrying.
 
+#### Held keys and buttons
+
+Games and some menus need inputs held across time instead of the usual instant
+press-and-release. `input button-down X Y` moves the pointer to an explicit
+logical desktop pixel and presses the button; `input button-up --button BUTTON`
+releases it without moving the pointer. `input key-down CHORD` and
+`input key-up CHORD` press or release a key or modifier chord at the
+compositor's current keyboard focus (modifiers press first and release last).
+The button or key stays held until the matching up call: always release
+explicitly, and never leave a session with a held input. There is no compositor
+readback for held state, so verify the effect with a fresh screenshot or
+application state.
+
+```bash
+kde-desktop --session "$TARGET" input button-down 420 310 --json
+kde-desktop --session "$TARGET" input button-up --json
+kde-desktop --session "$TARGET" input key-down W --json
+kde-desktop --session "$TARGET" input key-up W --json
+```
+
 #### Verifying input delivery
 
 `input health-check` (MCP `kde_input_health_check`) probes the pointer path

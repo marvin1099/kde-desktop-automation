@@ -312,6 +312,91 @@ def test_move_dispatches_one_absolute_motion_without_button_events() -> None:
     assert receipt.effect_verified is False
 
 
+def test_button_down_moves_presses_and_leaves_the_button_held() -> None:
+    client, connection = _fake_client()
+
+    receipt = client.button_down(12, 34, "right")
+
+    assert connection.lib.calls == [
+        (9, 6, (12 * 256, 34 * 256)),
+        (2, 6, (0x111, _KEY_STATE_PRESSED)),
+    ]
+    assert connection.roundtrips == 2
+    assert receipt.events_submitted == 2
+    assert receipt.action == "press right at (12, 34) logical output pixels"
+
+
+def test_button_up_releases_without_moving_the_pointer() -> None:
+    client, connection = _fake_client()
+
+    receipt = client.button_up("middle")
+
+    assert connection.lib.calls == [(2, 6, (0x112, _KEY_STATE_RELEASED))]
+    assert connection.roundtrips == 1
+    assert receipt.events_submitted == 1
+    assert receipt.action == "release middle button"
+
+
+def test_key_down_submits_press_transitions_only() -> None:
+    client, connection = _fake_client()
+
+    receipt = client.key_down("CTRL+W")
+
+    assert connection.lib.calls == [
+        (12, 6, (0xFFE3, _KEY_STATE_PRESSED)),
+        (12, 6, (ord("w"), _KEY_STATE_PRESSED)),
+    ]
+    assert connection.roundtrips == 2
+    assert receipt.events_submitted == 2
+    assert receipt.action == "press key CTRL+W"
+
+
+def test_key_up_submits_release_transitions_in_reverse_chord_order() -> None:
+    client, connection = _fake_client()
+
+    receipt = client.key_up("CTRL+W")
+
+    assert connection.lib.calls == [
+        (12, 6, (ord("w"), _KEY_STATE_RELEASED)),
+        (12, 6, (0xFFE3, _KEY_STATE_RELEASED)),
+    ]
+    assert connection.roundtrips == 2
+    assert receipt.events_submitted == 2
+    assert receipt.action == "release key CTRL+W"
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda client: client.button_down(1, 2),
+        lambda client: client.button_up(),
+    ],
+)
+def test_button_holds_require_fake_input_v3(operation) -> None:
+    client, connection = _fake_client(version=2)
+
+    with pytest.raises(InteractionError, match="protocol version"):
+        operation(client)
+
+    assert connection.lib.calls == []
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda client: client.key_down("W"),
+        lambda client: client.key_up("W"),
+    ],
+)
+def test_key_holds_require_fake_input_v6(operation) -> None:
+    client, connection = _fake_client(version=5)
+
+    with pytest.raises(InteractionError, match="protocol version"):
+        operation(client)
+
+    assert connection.lib.calls == []
+
+
 def test_fake_input_request_opcodes_and_version_signatures_match_protocol() -> None:
     requests = dict(_FAKE_INPUT_REQUESTS)
 

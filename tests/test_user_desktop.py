@@ -878,6 +878,127 @@ class _NeverInstantiated:
         raise AssertionError("must not connect when coordinates are rejected")
 
 
+def test_live_button_hold_moves_presses_and_reports_held_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(
+        tmp_path,
+        monkeypatch,
+        active_ids=[WINDOW_ID, WINDOW_ID],
+    )
+    monkeypatch.setattr(
+        backend,
+        "list_displays",
+        lambda: [
+            {
+                "name": "DP-1",
+                "x": 0,
+                "y": 0,
+                "width": 1920,
+                "height": 1080,
+                "coordinate_space": "logical-desktop-pixels",
+            }
+        ],
+    )
+    calls: list[tuple[str, tuple[int, int] | str]] = []
+
+    class FakeInput:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            pass
+
+        def button_down(self, x: int, y: int, button: str = "left") -> InputReceipt:
+            calls.append(("down", (x, y, button)))
+            return InputReceipt("press left at (30, 41)", 2, True)
+
+        def button_up(self, button: str = "left") -> InputReceipt:
+            calls.append(("up", button))
+            return InputReceipt("release left button", 1, True)
+
+    monkeypatch.setattr(user_desktop, "KWinFakeInput", FakeInput)
+
+    down = backend.button_down(30, 41, "left")
+    up = backend.button_up("left")
+
+    assert [call[0] for call in calls] == ["down", "up"]
+    assert calls[0][1] == (30, 41, "left")
+    assert down["requested_point"] == {"x": 30, "y": 41, "space": "logical-desktop-pixels"}
+    assert down["button_state"] == "pressed"
+    assert down["events_submitted"] == 2
+    assert up["button_state"] == "released"
+    assert up["events_submitted"] == 1
+
+
+def test_live_button_hold_rejects_points_outside_every_display(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        backend,
+        "list_displays",
+        lambda: [
+            {
+                "name": "DP-1",
+                "x": 0,
+                "y": 0,
+                "width": 1920,
+                "height": 1080,
+                "coordinate_space": "logical-desktop-pixels",
+            }
+        ],
+    )
+    monkeypatch.setattr(user_desktop, "KWinFakeInput", _NeverInstantiated)
+
+    with pytest.raises(InteractionError) as error:
+        backend.button_down(99_999, 0)
+
+    assert error.value.code == "coordinates_out_of_bounds"
+
+
+def test_live_key_holds_route_to_the_current_focus(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    chords: list[str] = []
+
+    class FakeInput:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            pass
+
+        def key_down(self, chord: str) -> InputReceipt:
+            chords.append(f"down:{chord}")
+            return InputReceipt(f"press key {chord.upper()}", 1, True)
+
+        def key_up(self, chord: str) -> InputReceipt:
+            chords.append(f"up:{chord}")
+            return InputReceipt(f"release key {chord.upper()}", 1, True)
+
+    monkeypatch.setattr(user_desktop, "KWinFakeInput", FakeInput)
+
+    down = backend.key_down("W")
+    up = backend.key_up("W")
+
+    assert chords == ["down:W", "up:W"]
+    assert down["key_state"] == "pressed"
+    assert down["events_submitted"] == 1
+    assert up["key_state"] == "released"
+    assert down["target"]["kind"] == "user-desktop"
+
+
 def test_live_active_window_query_is_read_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

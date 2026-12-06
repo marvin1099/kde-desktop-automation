@@ -120,6 +120,27 @@ class FakeOperations:
             "keyboard": {"delivery_verifiable": False},
         }
 
+    def input_key_down(self, chord: str) -> dict[str, Any]:
+        return {"target": {"kind": self.session}, "chord": chord, "key_state": "pressed"}
+
+    def input_key_up(self, chord: str) -> dict[str, Any]:
+        return {"target": {"kind": self.session}, "chord": chord, "key_state": "released"}
+
+    def input_button_down(self, x: int, y: int, *, button: str = "left") -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "point": [x, y],
+            "button": button,
+            "button_state": "pressed",
+        }
+
+    def input_button_up(self, *, button: str = "left") -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "button": button,
+            "button_state": "released",
+        }
+
     def capabilities(self) -> dict[str, Any]:
         return {"capabilities": {"screenshot.capture": self.screenshot_available}}
 
@@ -441,6 +462,10 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_click",
         "kde_input_click_at",
         "kde_input_drag",
+        "kde_input_key_down",
+        "kde_input_key_up",
+        "kde_input_button_down",
+        "kde_input_button_up",
         "kde_input_health_check",
         "kde_pointer_position",
         "kde_display_list",
@@ -498,6 +523,10 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_click",
         "kde_input_click_at",
         "kde_input_drag",
+        "kde_input_key_down",
+        "kde_input_key_up",
+        "kde_input_button_down",
+        "kde_input_button_up",
         "kde_input_health_check",
         "kde_pointer_position",
         "kde_display_list",
@@ -795,6 +824,44 @@ def test_mcp_active_window_query_and_health_check_use_explicit_session() -> None
     assert FakeOperations.selected_sessions == [session_id, session_id]
     assert health.structuredContent["data"]["pointer_delivery_verified"] is True
     assert health.structuredContent["data"]["keyboard"]["delivery_verifiable"] is False
+
+
+def test_mcp_input_holds_use_explicit_session_and_split_phases() -> None:
+    server = _server()
+    session_id = "agent-123456789abc"
+
+    async def invoke_all() -> list[CallToolResult]:
+        return [
+            await server.call_tool("kde_input_key_down", {"session": session_id, "chord": "W"}),
+            await server.call_tool("kde_input_key_up", {"session": session_id, "chord": "W"}),
+            await server.call_tool(
+                "kde_input_button_down",
+                {"session": session_id, "x": 30, "y": 41, "button": "right"},
+            ),
+            await server.call_tool(
+                "kde_input_button_up",
+                {"session": session_id, "button": "right"},
+            ),
+        ]
+
+    results = asyncio.run(invoke_all())
+
+    assert all(isinstance(result, CallToolResult) and result.isError is False for result in results)
+    payloads = [result.structuredContent["data"] for result in results]
+    assert payloads[0] == {
+        "target": {"kind": session_id},
+        "chord": "W",
+        "key_state": "pressed",
+    }
+    assert payloads[1]["key_state"] == "released"
+    assert payloads[2] == {
+        "target": {"kind": session_id},
+        "point": [30, 41],
+        "button": "right",
+        "button_state": "pressed",
+    }
+    assert payloads[3]["button_state"] == "released"
+    assert FakeOperations.selected_sessions == [session_id] * 4
 
 
 def test_mcp_media_control_requires_and_uses_explicit_session() -> None:

@@ -393,6 +393,81 @@ class UserDesktopBackend:
             "window": self.inspect_window(active_id)["window"],
         }
 
+    def button_down(self, x: int, y: int, button: str = "left") -> dict[str, Any]:
+        """Move to an explicit logical desktop point and press the button, leaving it held."""
+        _validate_integer_point(x, y)
+        button_name = _validate_pointer_button(button)
+        displays = self.list_displays()
+        if not _point_is_on_display(x, y, displays):
+            raise InteractionError(
+                "coordinates_out_of_bounds",
+                "The global pointer coordinate is outside every listed display.",
+                details={"x": x, "y": y, "displays": displays},
+            )
+        active_before = self._observe_active_window_id()
+        with KWinFakeInput(
+            self.socket_path,
+            application_name="kde-desktop user-desktop",
+            reason="Explicit user-desktop pointer button hold at logical desktop coordinates.",
+        ) as client:
+            receipt = client.button_down(x, y, button_name)
+        active_after = self._observe_active_window_id()
+        data = self._global_pointer_result(receipt, active_before, active_after)
+        data["requested_point"] = {
+            "x": x,
+            "y": y,
+            "space": "logical-desktop-pixels",
+        }
+        data["button_state"] = "pressed"
+        return data
+
+    def button_up(self, button: str = "left") -> dict[str, Any]:
+        """Release a held pointer button without moving the pointer."""
+        button_name = _validate_pointer_button(button)
+        with KWinFakeInput(
+            self.socket_path,
+            application_name="kde-desktop user-desktop",
+            reason="Explicit user-desktop pointer button release after a hold.",
+        ) as client:
+            receipt = client.button_up(button_name)
+        data = self._global_pointer_result(receipt, None, None)
+        data["button_state"] = "released"
+        return data
+
+    def key_down(self, chord: str) -> dict[str, Any]:
+        """Press a key or chord at the compositor's current focus and leave it held."""
+        with KWinFakeInput(
+            self.socket_path,
+            application_name="kde-desktop user-desktop",
+            reason="Explicit user-desktop key press at the compositor's current focus.",
+        ) as client:
+            receipt = client.key_down(chord)
+        data = receipt.to_dict(
+            session_id=None,
+            wayland_display=self.wayland_display,
+            target_kind="user-desktop",
+        )
+        data["target"]["keyboard_focus"] = "current compositor focus; not independently identified"
+        data["key_state"] = "pressed"
+        return data
+
+    def key_up(self, chord: str) -> dict[str, Any]:
+        """Release a held key or chord at the compositor's current focus."""
+        with KWinFakeInput(
+            self.socket_path,
+            application_name="kde-desktop user-desktop",
+            reason="Explicit user-desktop key release after a hold.",
+        ) as client:
+            receipt = client.key_up(chord)
+        data = receipt.to_dict(
+            session_id=None,
+            wayland_display=self.wayland_display,
+            target_kind="user-desktop",
+        )
+        data["target"]["keyboard_focus"] = "current compositor focus; not independently identified"
+        data["key_state"] = "released"
+        return data
+
     def drag_at(
         self,
         start_x: int,
@@ -1060,6 +1135,17 @@ def _validate_integer_point(x: int, y: int) -> None:
             "Global pointer coordinates must be integer logical desktop pixels.",
             details={"x": x, "y": y},
         )
+
+
+def _validate_pointer_button(button: str) -> str:
+    button_name = button.lower()
+    if button_name not in {"left", "middle", "right"}:
+        raise InteractionError(
+            "invalid_button",
+            "Mouse button must be left, middle, or right.",
+            details={"button": button},
+        )
+    return button_name
 
 
 def _point_is_on_display(x: int, y: int, displays: Sequence[Mapping[str, Any]]) -> bool:

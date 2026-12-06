@@ -102,6 +102,14 @@ class SessionBackend(Protocol):
 
     def move_pointer(self, session: SessionRecord, x: int, y: int) -> InputReceipt: ...
 
+    def button_down(self, session: SessionRecord, x: int, y: int, button: str) -> InputReceipt: ...
+
+    def button_up(self, session: SessionRecord, button: str) -> InputReceipt: ...
+
+    def key_down(self, session: SessionRecord, chord: str) -> InputReceipt: ...
+
+    def key_up(self, session: SessionRecord, chord: str) -> InputReceipt: ...
+
     def active_window(self, session: SessionRecord) -> dict[str, Any]: ...
 
     def drag(
@@ -663,6 +671,12 @@ class SessionManager:
     def send_key(self, session_id: str, chord: str) -> dict[str, Any]:
         return self._input_receipt(session_id, self.backend.send_key, chord)
 
+    def key_down(self, session_id: str, chord: str) -> dict[str, Any]:
+        return self._input_receipt(session_id, self.backend.key_down, chord)
+
+    def key_up(self, session_id: str, chord: str) -> dict[str, Any]:
+        return self._input_receipt(session_id, self.backend.key_up, chord)
+
     def send_text(self, session_id: str, text: str) -> dict[str, Any]:
         return self._input_receipt(session_id, self.backend.send_text, text)
 
@@ -969,6 +983,48 @@ class SessionManager:
             "y": y,
             "space": "logical-desktop-pixels",
         }
+        return _global_pointer_semantics(result)
+
+    def button_down(
+        self,
+        session_id: str,
+        x: int,
+        y: int,
+        button: str = "left",
+    ) -> dict[str, Any]:
+        record = self._require_running(session_id)
+        if (
+            isinstance(x, bool)
+            or not isinstance(x, int)
+            or isinstance(y, bool)
+            or not isinstance(y, int)
+        ):
+            raise InteractionError(
+                "invalid_coordinates",
+                "Button-press coordinates must be integer logical output pixels.",
+                details={"x": x, "y": y},
+            )
+        if not (0 <= x < record.width and 0 <= y < record.height):
+            raise InteractionError(
+                "coordinates_out_of_bounds",
+                "Button-press coordinates must be inside the private virtual output.",
+                details={"x": x, "y": y, "width": record.width, "height": record.height},
+            )
+        receipt = self.backend.button_down(record, x, y, button)
+        result = receipt.to_dict(session_id=session_id, wayland_display=record.wayland_display)
+        result["requested_point"] = {
+            "x": x,
+            "y": y,
+            "space": "logical-desktop-pixels",
+        }
+        result["button_state"] = "pressed"
+        return _global_pointer_semantics(result)
+
+    def button_up(self, session_id: str, button: str = "left") -> dict[str, Any]:
+        record = self._require_running(session_id)
+        receipt = self.backend.button_up(record, button)
+        result = receipt.to_dict(session_id=session_id, wayland_display=record.wayland_display)
+        result["button_state"] = "released"
         return _global_pointer_semantics(result)
 
     def active_window(self, session_id: str) -> dict[str, Any]:

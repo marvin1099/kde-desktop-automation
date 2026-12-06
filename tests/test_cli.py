@@ -1071,3 +1071,56 @@ def test_region_cli_uses_explicit_target_and_region_local_coordinates(monkeypatc
         ("click", "user-desktop", "region-0123456789ab", 7, 8, "right"),
     ]
     assert json.loads(clicked.stdout)["data"]["point"] == [7, 8]
+
+
+def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> None:
+    calls = []
+
+    class FakeOperations:
+        def __init__(self, session, **_kwargs):
+            self.session = session
+
+        def input_key_down(self, chord):
+            calls.append(("key-down", self.session, chord))
+            return {"key_state": "pressed", "chord": chord}
+
+        def input_key_up(self, chord):
+            calls.append(("key-up", self.session, chord))
+            return {"key_state": "released", "chord": chord}
+
+        def input_button_down(self, x, y, *, button="left"):
+            calls.append(("button-down", self.session, x, y, button))
+            return {"button_state": "pressed"}
+
+        def input_button_up(self, *, button="left"):
+            calls.append(("button-up", self.session, button))
+            return {"button_state": "released"}
+
+    monkeypatch.setattr("kde_desktop_automation.cli.DesktopOperations", FakeOperations)
+    runner = CliRunner()
+    arguments = [
+        ["--session", "user-desktop", "input", "key-down", "W", "--json"],
+        ["--session", "user-desktop", "input", "key-up", "W", "--json"],
+        [
+            "--session",
+            "user-desktop",
+            "input",
+            "button-down",
+            "30",
+            "41",
+            "--button",
+            "right",
+            "--json",
+        ],
+        ["--session", "user-desktop", "input", "button-up", "--button", "right", "--json"],
+    ]
+
+    results = [runner.invoke(app, argv) for argv in arguments]
+
+    assert all(result.exit_code == 0 for result in results), [r.stdout for r in results]
+    assert calls == [
+        ("key-down", "user-desktop", "W"),
+        ("key-up", "user-desktop", "W"),
+        ("button-down", "user-desktop", 30, 41, "right"),
+        ("button-up", "user-desktop", "right"),
+    ]
