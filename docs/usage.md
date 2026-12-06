@@ -313,15 +313,21 @@ logical desktop pixel and presses the button; `input button-up --button BUTTON`
 releases it without moving the pointer. `input key-down CHORD` and
 `input key-up CHORD` press or release a key or modifier chord at the
 compositor's current keyboard focus (modifiers press first and release last).
-The button or key stays held until the matching up call: always release
-explicitly, and never leave a session with a held input. There is no compositor
-readback for held state, so verify the effect with a fresh screenshot or
-application state.
+
+Every hold has an automatic-release deadline: `--hold-seconds` (MCP
+`hold_seconds`) defaults to 300 (five minutes) and can be raised up to 86400
+when a task genuinely needs longer. The deadline releases the input
+automatically unless the matching up call is submitted earlier, and an explicit
+up call cancels the pending auto-release. The auto-release timer lives in the
+calling process: the long-lived MCP server enforces it, while one-shot CLI
+invocations exit before it can fire, so release CLI holds explicitly. There is
+no compositor readback for held state, so verify the effect with a fresh
+screenshot or application state, and never leave a session with a held input.
 
 ```bash
 kde-desktop --session "$TARGET" input button-down 420 310 --json
 kde-desktop --session "$TARGET" input button-up --json
-kde-desktop --session "$TARGET" input key-down W --json
+kde-desktop --session "$TARGET" input key-down W --hold-seconds 600 --json
 kde-desktop --session "$TARGET" input key-up W --json
 ```
 

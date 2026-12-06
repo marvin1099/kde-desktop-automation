@@ -23,9 +23,10 @@ be selected explicitly.
   region-local pointer clicks/drags, without changing window-ID controls.
 - Find, inspect, activate, minimize/restore, and place windows; send guarded
   keyboard/text input and coordinate clicks/drags. Hold keys or mouse buttons
-  via split down/up input for games and menus, query the active window
-  read-only, and probe input paths with a pointer health check that reports
-  what was actually verified versus merely submitted.
+  via split down/up input for games and menus, with a five-minute default
+  auto-release deadline; query the active window read-only, and probe input
+  paths with a pointer health check that reports what was actually verified
+  versus merely submitted.
 - Inspect and control MPRIS media players.
 - Inspect and change live PipeWire audio settings (live desktop only).
 - Temporarily inhibit sleep, KDE screen locking, and other available power

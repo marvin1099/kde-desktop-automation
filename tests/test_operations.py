@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from kde_desktop_automation.errors import InteractionError
+from kde_desktop_automation.holds import HoldRequest
 from kde_desktop_automation.operations import DesktopOperations
 from kde_desktop_automation.regions import RegionStore
 
@@ -1020,8 +1021,24 @@ def test_window_active_reports_none_when_no_window_is_active() -> None:
 
 
 def test_key_and_button_holds_route_to_the_selected_target() -> None:
+    class FakeWatchdog:
+        def __init__(self) -> None:
+            self.scheduled: list[tuple[HoldRequest, int]] = []
+            self.cancelled: list[HoldRequest] = []
+
+        def schedule(self, request: HoldRequest, *, seconds: int) -> None:
+            self.scheduled.append((request, seconds))
+
+        def cancel(self, request: HoldRequest) -> None:
+            self.cancelled.append(request)
+
+    watchdog = FakeWatchdog()
     backend = FakeUserDesktop()
-    live = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+    live = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        hold_watchdog=watchdog,  # type: ignore[arg-type]
+    )
 
     live.input_key_down("W")
     live.input_key_up("W")
@@ -1034,21 +1051,46 @@ def test_key_and_button_holds_route_to_the_selected_target() -> None:
         ("button_down", 30, 41, "right"),
         ("button_up", "right"),
     ]
+    assert watchdog.scheduled == [
+        (HoldRequest(target="user-desktop", kind="key", identity="W"), 300),
+        (HoldRequest(target="user-desktop", kind="button", identity="right"), 300),
+    ]
+    assert watchdog.cancelled == [
+        HoldRequest(target="user-desktop", kind="key", identity="W"),
+        HoldRequest(target="user-desktop", kind="button", identity="right"),
+    ]
 
     manager = FakeManager()
-    private = DesktopOperations(manager.default, manager=manager)  # type: ignore[arg-type]
+    private = DesktopOperations(
+        manager.default,
+        manager=manager,  # type: ignore[arg-type]
+        hold_watchdog=watchdog,  # type: ignore[arg-type]
+    )
 
-    private.input_key_down("CTRL")
-    private.input_key_up("CTRL")
-    private.input_button_down(5, 6)
+    private.input_key_down("CTRL", hold_seconds=10)
+    private.input_key_up("ctrl")
+    private.input_button_down(5, 6, hold_seconds=600)
     private.input_button_up()
 
     assert manager.calls == [
         ("key_down", manager.default, "CTRL"),
-        ("key_up", manager.default, "CTRL"),
+        ("key_up", manager.default, "ctrl"),
         ("button_down", manager.default, 5, 6, "left"),
         ("button_up", manager.default, "left"),
     ]
+    assert watchdog.scheduled[-2:] == [
+        (HoldRequest(target=manager.default, kind="key", identity="CTRL"), 10),
+        (HoldRequest(target=manager.default, kind="button", identity="left"), 600),
+    ]
+    # Chord identity matching is case-insensitive so case changes do not strand a hold.
+    assert watchdog.cancelled[-2] == HoldRequest(
+        target=manager.default, kind="key", identity="CTRL"
+    )
+
+    with pytest.raises(InteractionError) as error:
+        private.input_key_down("W", hold_seconds=0)
+
+    assert error.value.code == "invalid_hold_seconds"
 
 
 def test_private_observe_includes_remaining_lease_and_live_observe_omits_it() -> None:

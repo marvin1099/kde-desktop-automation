@@ -26,6 +26,7 @@ from kde_desktop_automation.backends.power_inhibitors import (
 from kde_desktop_automation.backends.user_desktop import UserDesktopBackend
 from kde_desktop_automation.diagnostics import build_doctor_report
 from kde_desktop_automation.errors import InteractionError
+from kde_desktop_automation.holds import DEFAULT_HOLD_SECONDS, MAX_HOLD_SECONDS
 from kde_desktop_automation.operations import DesktopOperations
 from kde_desktop_automation.paths import RuntimePaths
 from kde_desktop_automation.sessions import DEFAULT_SESSION_LEASE_SECONDS, SessionManager
@@ -130,10 +131,23 @@ MouseButton = Literal["left", "middle", "right"]
 def input_key_down(
     ctx: Context,
     chord: str = typer.Argument(..., help="Key or chord such as W or CTRL; left held down."),
+    hold_seconds: int = typer.Option(
+        DEFAULT_HOLD_SECONDS,
+        "--hold-seconds",
+        min=1,
+        max=MAX_HOLD_SECONDS,
+        help=(
+            "Auto-release after this many seconds (default 300); "
+            "requires the process to stay alive."
+        ),
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Press a key or chord at the current focus and leave it held."""
-    _run(lambda: (_operations(ctx).input_key_down(chord), []), json_output=json_output)
+    _run(
+        lambda: (_operations(ctx).input_key_down(chord, hold_seconds=hold_seconds), []),
+        json_output=json_output,
+    )
 
 
 @input_app.command("key-up")
@@ -152,11 +166,24 @@ def input_button_down(
     x: int = typer.Argument(..., help="Logical desktop x coordinate; negative origins are valid."),
     y: int = typer.Argument(..., help="Logical desktop y coordinate; negative origins are valid."),
     button: MouseButton = typer.Option("left", "--button", help="Mouse button to hold."),
+    hold_seconds: int = typer.Option(
+        DEFAULT_HOLD_SECONDS,
+        "--hold-seconds",
+        min=1,
+        max=MAX_HOLD_SECONDS,
+        help=(
+            "Auto-release after this many seconds (default 300); "
+            "requires the process to stay alive."
+        ),
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Move to a global logical pixel, press the button, and leave it held."""
     _run(
-        lambda: (_operations(ctx).input_button_down(x, y, button=button), []),
+        lambda: (
+            _operations(ctx).input_button_down(x, y, button=button, hold_seconds=hold_seconds),
+            [],
+        ),
         json_output=json_output,
     )
 

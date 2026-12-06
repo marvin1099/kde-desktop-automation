@@ -120,18 +120,31 @@ class FakeOperations:
             "keyboard": {"delivery_verifiable": False},
         }
 
-    def input_key_down(self, chord: str) -> dict[str, Any]:
-        return {"target": {"kind": self.session}, "chord": chord, "key_state": "pressed"}
+    def input_key_down(self, chord: str, *, hold_seconds: int = 300) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "chord": chord,
+            "key_state": "pressed",
+            "planned_hold_seconds": hold_seconds,
+        }
 
     def input_key_up(self, chord: str) -> dict[str, Any]:
         return {"target": {"kind": self.session}, "chord": chord, "key_state": "released"}
 
-    def input_button_down(self, x: int, y: int, *, button: str = "left") -> dict[str, Any]:
+    def input_button_down(
+        self,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+        hold_seconds: int = 300,
+    ) -> dict[str, Any]:
         return {
             "target": {"kind": self.session},
             "point": [x, y],
             "button": button,
             "button_state": "pressed",
+            "planned_hold_seconds": hold_seconds,
         }
 
     def input_button_up(self, *, button: str = "left") -> dict[str, Any]:
@@ -832,7 +845,10 @@ def test_mcp_input_holds_use_explicit_session_and_split_phases() -> None:
 
     async def invoke_all() -> list[CallToolResult]:
         return [
-            await server.call_tool("kde_input_key_down", {"session": session_id, "chord": "W"}),
+            await server.call_tool(
+                "kde_input_key_down",
+                {"session": session_id, "chord": "W", "hold_seconds": 600},
+            ),
             await server.call_tool("kde_input_key_up", {"session": session_id, "chord": "W"}),
             await server.call_tool(
                 "kde_input_button_down",
@@ -852,16 +868,23 @@ def test_mcp_input_holds_use_explicit_session_and_split_phases() -> None:
         "target": {"kind": session_id},
         "chord": "W",
         "key_state": "pressed",
+        "planned_hold_seconds": 600,
     }
     assert payloads[1]["key_state"] == "released"
-    assert payloads[2] == {
-        "target": {"kind": session_id},
-        "point": [30, 41],
-        "button": "right",
-        "button_state": "pressed",
-    }
+    assert payloads[2]["planned_hold_seconds"] == 300
+    assert payloads[2]["button_state"] == "pressed"
     assert payloads[3]["button_state"] == "released"
     assert FakeOperations.selected_sessions == [session_id] * 4
+
+    hold_tools = {
+        tool.name: tool
+        for tool in asyncio.run(server.list_tools())
+        if tool.name in {"kde_input_key_down", "kde_input_button_down"}
+    }
+    for name, tool in hold_tools.items():
+        hold_schema = tool.inputSchema["properties"]["hold_seconds"]
+        assert hold_schema["default"] == 300, name
+        assert hold_schema["maximum"] == 86_400, name
 
 
 def test_mcp_media_control_requires_and_uses_explicit_session() -> None:

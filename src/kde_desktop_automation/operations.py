@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -23,6 +24,12 @@ from kde_desktop_automation.backends.power_inhibitors import (
 )
 from kde_desktop_automation.backends.user_desktop import UserDesktopBackend
 from kde_desktop_automation.errors import InteractionError
+from kde_desktop_automation.holds import (
+    DEFAULT_HOLD_SECONDS,
+    HoldRequest,
+    HoldWatchdog,
+    validate_hold_seconds,
+)
 from kde_desktop_automation.paths import RuntimePaths
 from kde_desktop_automation.process import find_executable
 from kde_desktop_automation.regions import RegionStore
@@ -30,6 +37,29 @@ from kde_desktop_automation.sessions import SessionManager
 
 USER_DESKTOP = "user-desktop"
 _DISPLAY_COVERAGE_TOLERANCE = 2.0
+
+
+_HOLD_WATCHDOG: HoldWatchdog | None = None
+_HOLD_WATCHDOG_LOCK = threading.Lock()
+
+
+def _default_hold_watchdog() -> HoldWatchdog:
+    global _HOLD_WATCHDOG
+    with _HOLD_WATCHDOG_LOCK:
+        if _HOLD_WATCHDOG is None:
+            _HOLD_WATCHDOG = HoldWatchdog(release=_release_held_input)
+        return _HOLD_WATCHDOG
+
+
+def _release_held_input(request: HoldRequest) -> None:
+    # Imported lazily: operations imports this module's watchdog at load time.
+    from kde_desktop_automation.operations import DesktopOperations
+
+    operations = DesktopOperations(request.target)
+    if request.kind == "button":
+        operations.input_button_up(button=request.identity)
+    else:
+        operations.input_key_up(request.identity)
 
 
 class DesktopOperations:
@@ -44,11 +74,13 @@ class DesktopOperations:
         user_desktop: UserDesktopBackend | None = None,
         user_desktop_factory: Callable[[], UserDesktopBackend] | None = None,
         region_store: RegionStore | None = None,
+        hold_watchdog: HoldWatchdog | None = None,
         power_inhibitor_factory: (
             Callable[[Path, Mapping[str, str]], PowerInhibitorManager] | None
         ) = None,
     ) -> None:
         self._power_inhibitor_factory = power_inhibitor_factory or PowerInhibitorManager
+        self._hold_watchdog = hold_watchdog or _default_hold_watchdog()
         self._region_store = region_store
         self._session_id: str | None
         self._manager: SessionManager | None
@@ -538,17 +570,40 @@ class DesktopOperations:
             pointer["restore_error"] = {"code": exc.code, "message": exc.message}
         return result
 
-    def input_key_down(self, chord: str) -> dict[str, Any]:
+    def input_key_down(
+        self,
+        chord: str,
+        *,
+        hold_seconds: int = DEFAULT_HOLD_SECONDS,
+    ) -> dict[str, Any]:
         """Press a key or chord at the target's current focus and leave it held."""
+        seconds = validate_hold_seconds(hold_seconds)
         if self._user_desktop is not None:
-            return self._user_desktop.key_down(chord)
-        return self._private_manager().key_down(self._private_session_id(), chord)
+            result = self._user_desktop.key_down(chord)
+        else:
+            result = self._private_manager().key_down(self._private_session_id(), chord)
+        self._hold_watchdog.schedule(
+            HoldRequest(target=self._target_id(), kind="key", identity=chord.upper()),
+            seconds=seconds,
+        )
+        return result | {
+            "planned_hold_seconds": seconds,
+            "auto_release": (
+                "released automatically at the deadline unless the matching key-up is "
+                "submitted earlier; the auto-release timer lives in the calling process"
+            ),
+        }
 
     def input_key_up(self, chord: str) -> dict[str, Any]:
         """Release a held key or chord at the target's current focus."""
         if self._user_desktop is not None:
-            return self._user_desktop.key_up(chord)
-        return self._private_manager().key_up(self._private_session_id(), chord)
+            result = self._user_desktop.key_up(chord)
+        else:
+            result = self._private_manager().key_up(self._private_session_id(), chord)
+        self._hold_watchdog.cancel(
+            HoldRequest(target=self._target_id(), kind="key", identity=chord.upper())
+        )
+        return result
 
     def input_button_down(
         self,
@@ -556,22 +611,41 @@ class DesktopOperations:
         y: int,
         *,
         button: str = "left",
+        hold_seconds: int = DEFAULT_HOLD_SECONDS,
     ) -> dict[str, Any]:
         """Move to a global logical pixel and press the button, leaving it held."""
+        seconds = validate_hold_seconds(hold_seconds)
         if self._user_desktop is not None:
-            return self._user_desktop.button_down(x, y, button=button)
-        return self._private_manager().button_down(
-            self._private_session_id(),
-            x,
-            y,
-            button,
+            result = self._user_desktop.button_down(x, y, button=button)
+        else:
+            result = self._private_manager().button_down(
+                self._private_session_id(),
+                x,
+                y,
+                button,
+            )
+        self._hold_watchdog.schedule(
+            HoldRequest(target=self._target_id(), kind="button", identity=button.lower()),
+            seconds=seconds,
         )
+        return result | {
+            "planned_hold_seconds": seconds,
+            "auto_release": (
+                "released automatically at the deadline unless the matching button-up is "
+                "submitted earlier; the auto-release timer lives in the calling process"
+            ),
+        }
 
     def input_button_up(self, *, button: str = "left") -> dict[str, Any]:
         """Release a held pointer button without moving the pointer."""
         if self._user_desktop is not None:
-            return self._user_desktop.button_up(button=button)
-        return self._private_manager().button_up(self._private_session_id(), button)
+            result = self._user_desktop.button_up(button=button)
+        else:
+            result = self._private_manager().button_up(self._private_session_id(), button)
+        self._hold_watchdog.cancel(
+            HoldRequest(target=self._target_id(), kind="button", identity=button.lower())
+        )
+        return result
 
     def display_list(self) -> dict[str, Any]:
         if self._user_desktop is not None:
@@ -615,7 +689,7 @@ class DesktopOperations:
                 },
             )
         record = self._regions().create(
-            target=self._region_target(),
+            target=self._target_id(),
             display_name=display_name,
             x=x,
             y=y,
@@ -625,7 +699,7 @@ class DesktopOperations:
         return self._public_region(record, display)
 
     def region_list(self) -> dict[str, Any]:
-        records = self._regions().list(target=self._region_target())
+        records = self._regions().list(target=self._target_id())
         return {
             "target": self._target(),
             "count": len(records),
@@ -759,7 +833,7 @@ class DesktopOperations:
 
     def region_delete(self, region_id: str) -> dict[str, Any]:
         record = self._regions().get(region_id)
-        self._require_region_target(record)
+        self._require_target_id(record)
         self._regions().delete(region_id)
         return {
             "target": self._target(),
@@ -904,11 +978,11 @@ class DesktopOperations:
             ),
         }
 
-    def _region_target(self) -> str:
+    def _target_id(self) -> str:
         return USER_DESKTOP if self._user_desktop is not None else self._private_session_id()
 
-    def _require_region_target(self, record: dict[str, Any]) -> None:
-        expected = self._region_target()
+    def _require_target_id(self, record: dict[str, Any]) -> None:
+        expected = self._target_id()
         if record.get("target") != expected:
             raise InteractionError(
                 "region_target_mismatch",
@@ -925,7 +999,7 @@ class DesktopOperations:
         region_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         record = self._regions().get(region_id)
-        self._require_region_target(record)
+        self._require_target_id(record)
         displays = self.display_list()["displays"]
         try:
             display = _find_display(displays, record["display_name"])
@@ -966,7 +1040,7 @@ class DesktopOperations:
         record: dict[str, Any],
         display: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        self._require_region_target(record)
+        self._require_target_id(record)
         result: dict[str, Any] = {
             "region_id": record["region_id"],
             "target": self._target(),

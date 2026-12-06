@@ -27,6 +27,7 @@ from kde_desktop_automation.backends.power_inhibitors import (
     PowerInhibitor,
 )
 from kde_desktop_automation.errors import InteractionError
+from kde_desktop_automation.holds import DEFAULT_HOLD_SECONDS, MAX_HOLD_SECONDS
 from kde_desktop_automation.operations import DesktopOperations
 from kde_desktop_automation.paths import RuntimePaths
 from kde_desktop_automation.sessions import DEFAULT_SESSION_LEASE_SECONDS, SessionManager
@@ -86,8 +87,12 @@ remote input stack and restart it out-of-band; do not retry inputs blindly.
 `kde_input_key_down`/`kde_input_key_up` and
 `kde_input_button_down`/`kde_input_button_up` split a key or click into press
 and release phases for games and menus that need holds; the button or key stays
-held until the matching up call. Always release explicitly, and never leave a
-session with a held input.
+held until the matching up call. Holds auto-release at their deadline
+(`hold_seconds`, default 300 = five minutes, maximum 86400) unless released
+earlier; an explicit up call cancels the pending auto-release. The auto-release
+timer lives in the calling process: the long-lived MCP server enforces it,
+while one-shot CLI invocations cannot. Always release explicitly, and never
+leave a session with a held input.
 Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 `content_sha256` so stale or repeated frames are detectable, and rendered
 cursors inside nested viewers can desync from the real pointer reported by
@@ -775,7 +780,8 @@ def create_mcp_server(
         name="kde_input_key_down",
         description=(
             "Press a key or chord at the target's current keyboard focus and leave it held "
-            "until kde_input_key_up. For games and menus that need holds; no implicit release."
+            "until kde_input_key_up or automatic release at the deadline (hold_seconds, "
+            "default 300 = five minutes). For games and menus that need holds."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
@@ -783,9 +789,14 @@ def create_mcp_server(
     def input_key_down(
         session: TargetSession,
         chord: Annotated[str, Field(min_length=1, max_length=128)],
+        hold_seconds: Annotated[int, Field(strict=True, ge=1, le=MAX_HOLD_SECONDS)] = (
+            DEFAULT_HOLD_SECONDS
+        ),
     ) -> CallToolResult:
         """Submit key press events only; modifiers press first."""
-        return _invoke(lambda: desktop_operations(session).input_key_down(chord))
+        return _invoke(
+            lambda: desktop_operations(session).input_key_down(chord, hold_seconds=hold_seconds)
+        )
 
     @server.tool(
         name="kde_input_key_up",
@@ -804,8 +815,8 @@ def create_mcp_server(
         name="kde_input_button_down",
         description=(
             "Move the pointer to a global logical-desktop pixel and press the button, leaving "
-            "it held until kde_input_button_up. For games and menus that need holds; may move "
-            "the pointer or change focus."
+            "it held until kde_input_button_up or automatic release at the deadline "
+            "(hold_seconds, default 300 = five minutes). May move the pointer or change focus."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
@@ -815,9 +826,19 @@ def create_mcp_server(
         x: LogicalCoordinate,
         y: LogicalCoordinate,
         button: Literal["left", "middle", "right"] = "left",
+        hold_seconds: Annotated[int, Field(strict=True, ge=1, le=MAX_HOLD_SECONDS)] = (
+            DEFAULT_HOLD_SECONDS
+        ),
     ) -> CallToolResult:
         """Submit absolute motion plus a button press; the button stays held."""
-        return _invoke(lambda: desktop_operations(session).input_button_down(x, y, button=button))
+        return _invoke(
+            lambda: desktop_operations(session).input_button_down(
+                x,
+                y,
+                button=button,
+                hold_seconds=hold_seconds,
+            )
+        )
 
     @server.tool(
         name="kde_input_button_up",

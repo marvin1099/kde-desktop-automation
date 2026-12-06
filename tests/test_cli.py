@@ -1080,16 +1080,16 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
         def __init__(self, session, **_kwargs):
             self.session = session
 
-        def input_key_down(self, chord):
-            calls.append(("key-down", self.session, chord))
+        def input_key_down(self, chord, *, hold_seconds=300):
+            calls.append(("key-down", self.session, chord, hold_seconds))
             return {"key_state": "pressed", "chord": chord}
 
         def input_key_up(self, chord):
             calls.append(("key-up", self.session, chord))
             return {"key_state": "released", "chord": chord}
 
-        def input_button_down(self, x, y, *, button="left"):
-            calls.append(("button-down", self.session, x, y, button))
+        def input_button_down(self, x, y, *, button="left", hold_seconds=300):
+            calls.append(("button-down", self.session, x, y, button, hold_seconds))
             return {"button_state": "pressed"}
 
         def input_button_up(self, *, button="left"):
@@ -1110,6 +1110,8 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
             "41",
             "--button",
             "right",
+            "--hold-seconds",
+            "60",
             "--json",
         ],
         ["--session", "user-desktop", "input", "button-up", "--button", "right", "--json"],
@@ -1119,8 +1121,8 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
 
     assert all(result.exit_code == 0 for result in results), [r.stdout for r in results]
     assert calls == [
-        ("key-down", "user-desktop", "W"),
+        ("key-down", "user-desktop", "W", 300),
         ("key-up", "user-desktop", "W"),
-        ("button-down", "user-desktop", 30, 41, "right"),
+        ("button-down", "user-desktop", 30, 41, "right", 60),
         ("button-up", "user-desktop", "right"),
     ]
