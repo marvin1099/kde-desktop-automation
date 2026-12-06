@@ -138,7 +138,10 @@ class FakeManager:
 
     def move_pointer(self, session_id: str, x: int, y: int):
         self.calls.append(("move_pointer", session_id, x, y))
-        return (session_id, x, y)
+        return {
+            "target": {"kind": "agent-session", "session_id": session_id},
+            "requested_point": {"x": x, "y": y},
+        }
 
 
 class FakeUserDesktop:
@@ -946,6 +949,24 @@ def test_input_health_check_moves_and_restores_the_pointer() -> None:
     )
     assert ("move_pointer", 101, 101) in backend.calls
     assert ("move_pointer", 100, 100) in backend.calls
+
+
+def test_input_move_routes_to_the_selected_target_without_button_state() -> None:
+    backend = FakeUserDesktop()
+    backend.pointer = {"x": 10, "y": 10}
+    live = DesktopOperations("user-desktop", user_desktop=backend)  # type: ignore[arg-type]
+
+    live.input_move(50, 60)
+
+    assert backend.pointer == {"x": 50, "y": 60}
+    assert ("move_pointer", 50, 60) in backend.calls
+
+    manager = FakeManager()
+    private = DesktopOperations(manager.default, manager=manager)  # type: ignore[arg-type]
+
+    private.input_move(5, 6)
+
+    assert ("move_pointer", manager.default, 5, 6) in manager.calls
 
 
 def test_input_health_check_reports_unverified_pointer_delivery() -> None:

@@ -324,6 +324,13 @@ invocations exit before it can fire, so release CLI holds explicitly. There is
 no compositor readback for held state, so verify the effect with a fresh
 screenshot or application state, and never leave a session with a held input.
 
+To reposition the pointer while a button is held — press on a button, choose a
+menu item, release over the item — use `input move X Y` between `button-down`
+and `button-up`: motion events do not change button state. Take the
+verification screenshot between down and up, since many menus decide the action
+by release position. Never call `input drag` while a button is already held —
+drag presses the button again; drag is a single atomic gesture.
+
 ```bash
 kde-desktop --session "$TARGET" input button-down 420 310 --json
 kde-desktop --session "$TARGET" input button-up --json

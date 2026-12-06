@@ -198,6 +198,17 @@ def input_button_up(
     _run(lambda: (_operations(ctx).input_button_up(button=button), []), json_output=json_output)
 
 
+@input_app.command("move")
+def input_move(
+    ctx: Context,
+    x: int = typer.Argument(..., help="Logical desktop x coordinate; negative origins are valid."),
+    y: int = typer.Argument(..., help="Logical desktop y coordinate; negative origins are valid."),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Move the pointer; button state is unchanged, so this works between down and up."""
+    _run(lambda: (_operations(ctx).input_move(x, y), []), json_output=json_output)
+
+
 @input_app.command("health-check")
 def input_health_check(
     ctx: Context,

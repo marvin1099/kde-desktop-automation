@@ -647,6 +647,17 @@ class DesktopOperations:
         )
         return result
 
+    def input_move(self, x: int, y: int) -> dict[str, Any]:
+        """Move the pointer without changing button state; usable between down and up."""
+        if self._user_desktop is not None:
+            result = self._user_desktop.move_pointer(x, y)
+        else:
+            result = self._private_manager().move_pointer(self._private_session_id(), x, y)
+        return result | {
+            "note": "Pointer motion only; button state is unchanged. "
+            "Usable between button-down and button-up."
+        }
+
     def display_list(self) -> dict[str, Any]:
         if self._user_desktop is not None:
             displays = self._user_desktop.list_displays()

@@ -1080,6 +1080,10 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
         def __init__(self, session, **_kwargs):
             self.session = session
 
+        def input_move(self, x, y):
+            calls.append(("move", self.session, x, y))
+            return {"point": [x, y]}
+
         def input_key_down(self, chord, *, hold_seconds=300):
             calls.append(("key-down", self.session, chord, hold_seconds))
             return {"key_state": "pressed", "chord": chord}
@@ -1101,6 +1105,7 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
     arguments = [
         ["--session", "user-desktop", "input", "key-down", "W", "--json"],
         ["--session", "user-desktop", "input", "key-up", "W", "--json"],
+        ["--session", "user-desktop", "input", "move", "120", "80", "--json"],
         [
             "--session",
             "user-desktop",
@@ -1123,6 +1128,7 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
     assert calls == [
         ("key-down", "user-desktop", "W", 300),
         ("key-up", "user-desktop", "W"),
+        ("move", "user-desktop", 120, 80),
         ("button-down", "user-desktop", 30, 41, "right", 60),
         ("button-up", "user-desktop", "right"),
     ]

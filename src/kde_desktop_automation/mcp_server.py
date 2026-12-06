@@ -92,7 +92,12 @@ held until the matching up call. Holds auto-release at their deadline
 earlier; an explicit up call cancels the pending auto-release. The auto-release
 timer lives in the calling process: the long-lived MCP server enforces it,
 while one-shot CLI invocations cannot. Always release explicitly, and never
-leave a session with a held input.
+leave a session with a held input. To reposition the pointer while a button is
+held (press on a button, choose a menu item, release over the item), use
+`kde_input_move` between down and up — motion events do not change button
+state. Never call `kde_input_drag` while a button is already held: drag presses
+the button again. Verify held-state effects with a screenshot taken between
+down and up, since release position often determines the outcome.
 Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 `content_sha256` so stale or repeated frames are detectable, and rendered
 cursors inside nested viewers can desync from the real pointer reported by
@@ -855,6 +860,24 @@ def create_mcp_server(
     ) -> CallToolResult:
         """Submit the button release event only."""
         return _invoke(lambda: desktop_operations(session).input_button_up(button=button))
+
+    @server.tool(
+        name="kde_input_move",
+        description=(
+            "Move the pointer to a global logical-desktop pixel without pressing or releasing "
+            "any button; button state is unchanged, so this composes with kde_input_button_down "
+            "and kde_input_button_up."
+        ),
+        annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
+        structured_output=False,
+    )
+    def input_move(
+        session: TargetSession,
+        x: LogicalCoordinate,
+        y: LogicalCoordinate,
+    ) -> CallToolResult:
+        """Submit absolute pointer motion only."""
+        return _invoke(lambda: desktop_operations(session).input_move(x, y))
 
     @server.tool(
         name="kde_input_health_check",

@@ -120,6 +120,13 @@ class FakeOperations:
             "keyboard": {"delivery_verifiable": False},
         }
 
+    def input_move(self, x: int, y: int) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "point": [x, y],
+            "note": "Pointer motion only; button state is unchanged.",
+        }
+
     def input_key_down(self, chord: str, *, hold_seconds: int = 300) -> dict[str, Any]:
         return {
             "target": {"kind": self.session},
@@ -474,6 +481,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_type",
         "kde_input_click",
         "kde_input_click_at",
+        "kde_input_move",
         "kde_input_drag",
         "kde_input_key_down",
         "kde_input_key_up",
@@ -535,6 +543,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_input_type",
         "kde_input_click",
         "kde_input_click_at",
+        "kde_input_move",
         "kde_input_drag",
         "kde_input_key_down",
         "kde_input_key_up",
@@ -839,7 +848,7 @@ def test_mcp_active_window_query_and_health_check_use_explicit_session() -> None
     assert health.structuredContent["data"]["keyboard"]["delivery_verifiable"] is False
 
 
-def test_mcp_input_holds_use_explicit_session_and_split_phases() -> None:
+def test_mcp_input_move_and_holds_use_explicit_session_and_split_phases() -> None:
     server = _server()
     session_id = "agent-123456789abc"
 
@@ -858,6 +867,10 @@ def test_mcp_input_holds_use_explicit_session_and_split_phases() -> None:
                 "kde_input_button_up",
                 {"session": session_id, "button": "right"},
             ),
+            await server.call_tool(
+                "kde_input_move",
+                {"session": session_id, "x": 100, "y": 200},
+            ),
         ]
 
     results = asyncio.run(invoke_all())
@@ -874,7 +887,9 @@ def test_mcp_input_holds_use_explicit_session_and_split_phases() -> None:
     assert payloads[2]["planned_hold_seconds"] == 300
     assert payloads[2]["button_state"] == "pressed"
     assert payloads[3]["button_state"] == "released"
-    assert FakeOperations.selected_sessions == [session_id] * 4
+    assert payloads[4]["point"] == [100, 200]
+    assert "button state is unchanged" in payloads[4]["note"]
+    assert FakeOperations.selected_sessions == [session_id] * 5
 
     hold_tools = {
         tool.name: tool
