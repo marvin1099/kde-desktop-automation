@@ -62,11 +62,16 @@ selected desktop's output geometry.
 
 Region handles are saved, target-bound rectangles on one named output. Create
 one with `kde_region_create`, then use its ID with the region list/show/delete,
-observe, click, and drag tools while selecting the same `session`. Region
-coordinates are local logical pixels; observations include a cropped screenshot
-and only windows intersecting the region. Regions simplify context and constrain
-pointer coordinates, but are not a security boundary. Window-ID tools remain
-unchanged and are not restricted by a region.
+observe, click, and drag tools while selecting the same `session`. Prefer
+window-anchored regions: `kde_region_create_window` follows its window across
+moves and resizes (geometry is recomputed fresh on every use) and fails closed
+when the window or its recorded identity changes; rebind with
+`kde_region_rebind`. Plasma panels and the desktop-icons surface are windows
+(`org.kde.plasmashell`), so panel and desktop-icon regions are anchored regions
+over those windows. Region coordinates are local logical pixels; observations
+include a cropped screenshot and only windows intersecting the region. Regions
+simplify context and constrain pointer coordinates, but are not a security
+boundary. Window-ID tools remain unchanged and are not restricted by a region.
 
 Prefer a region sized to what you intend to control: after creating or entering
 a session, decide which windows the task needs and create a region covering a
@@ -75,7 +80,9 @@ with the region observe/click/drag tools instead of whole-desktop screenshots
 and global coordinates. Keep a region within one output; when target windows
 span more than one output, use one region per output or pick the output holding
 the interactive controls. Recreate or widen the region only when the task moves
-or outgrows it.
+or outgrows it. Never iterate blind coordinate nudges: when an input misses,
+re-anchor — refresh the window list, inspect the target, and use a (window-
+anchored) region — instead of adjusting offsets by trial and error.
 
 Input receipts always mean events were submitted to the compositor, never that
 an application received them. `kde_input_health_check` moves the pointer one
@@ -940,6 +947,68 @@ def create_mcp_server(
                 y=y,
                 width=width,
                 height=height,
+            )
+        )
+
+    @server.tool(
+        name="kde_region_create_window",
+        description=(
+            "Create a region anchored to a window: coordinates are window-local and the "
+            "region follows the window across moves and resizes (recomputed fresh on every "
+            "use; fails closed when the window or its recorded identity changes). Use it for "
+            "the window you intend to control — Plasma panels and the desktop-icons surface "
+            "are windows too."
+        ),
+        annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_create_window(
+        session: TargetSession,
+        window_id: WindowId,
+        x: Annotated[int, Field(strict=True, ge=0, le=32_767)] = 0,
+        y: Annotated[int, Field(strict=True, ge=0, le=32_767)] = 0,
+        width: Annotated[int | None, Field(strict=True, ge=1, le=32_768)] = None,
+        height: Annotated[int | None, Field(strict=True, ge=1, le=32_768)] = None,
+        expected_app_id: ExpectedAppId | None = None,
+        expected_pid: ExpectedPid | None = None,
+    ) -> CallToolResult:
+        """Anchor a reusable region to a window; defaults to the full frame."""
+        return _invoke(
+            lambda: desktop_operations(session).region_create_window(
+                window_id,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                expected_app_id=expected_app_id,
+                expected_pid=expected_pid,
+            )
+        )
+
+    @server.tool(
+        name="kde_region_rebind",
+        description=(
+            "Attach an existing window-anchored region to a new window (for example after the "
+            "application restarted its window), optionally recording fresh identity "
+            "preconditions."
+        ),
+        annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_rebind(
+        session: TargetSession,
+        region_id: RegionId,
+        window_id: WindowId,
+        expected_app_id: ExpectedAppId | None = None,
+        expected_pid: ExpectedPid | None = None,
+    ) -> CallToolResult:
+        """Rebind a window-anchored region to a new anchor window."""
+        return _invoke(
+            lambda: desktop_operations(session).region_rebind(
+                region_id,
+                window_id,
+                expected_app_id=expected_app_id,
+                expected_pid=expected_pid,
             )
         )
 

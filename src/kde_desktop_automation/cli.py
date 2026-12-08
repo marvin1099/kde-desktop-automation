@@ -323,6 +323,68 @@ def show_region(
     _run(lambda: (_operations(ctx).region_show(region_id), []), json_output=json_output)
 
 
+@region_app.command("create-window")
+def create_window_region(
+    ctx: Context,
+    window_id: str = typer.Argument(..., help="Anchor window UUID from window list/find."),
+    x: int = typer.Argument(0, help="Window-local offset x (default 0)."),
+    y: int = typer.Argument(0, help="Window-local offset y (default 0)."),
+    width: int | None = typer.Argument(None, help="Width (default: window frame width - x)."),
+    height: int | None = typer.Argument(None, help="Height (default: window frame height - y)."),
+    expected_app_id: str | None = typer.Option(
+        None, "--expect-app-id", help="Record this app ID; fail closed when it changes."
+    ),
+    expected_pid: int | None = typer.Option(
+        None, "--expect-pid", min=1, help="Record this PID; fail closed when it changes."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Create a region that follows a window (panels and desktop surfaces are windows too)."""
+    _run(
+        lambda: (
+            _operations(ctx).region_create_window(
+                window_id,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                expected_app_id=expected_app_id,
+                expected_pid=expected_pid,
+            ),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
+@region_app.command("rebind")
+def rebind_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Window-anchored region reference."),
+    window_id: str = typer.Argument(..., help="New anchor window UUID."),
+    expected_app_id: str | None = typer.Option(
+        None, "--expect-app-id", help="Record this app ID; fail closed when it changes."
+    ),
+    expected_pid: int | None = typer.Option(
+        None, "--expect-pid", min=1, help="Record this PID; fail closed when it changes."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Attach an existing window-anchored region to a new anchor window."""
+    _run(
+        lambda: (
+            _operations(ctx).region_rebind(
+                region_id,
+                window_id,
+                expected_app_id=expected_app_id,
+                expected_pid=expected_pid,
+            ),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
 @region_app.command("delete")
 def delete_region(
     ctx: Context,

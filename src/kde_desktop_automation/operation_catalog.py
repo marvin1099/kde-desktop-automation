@@ -64,6 +64,12 @@ SHARED_OPERATION_CATALOG = (
     ),
     OperationSurface("display_list", ("display", "list"), "kde_display_list"),
     OperationSurface("region_create", ("region", "create"), "kde_region_create"),
+    OperationSurface(
+        "region_create_window",
+        ("region", "create-window"),
+        "kde_region_create_window",
+    ),
+    OperationSurface("region_rebind", ("region", "rebind"), "kde_region_rebind"),
     OperationSurface("region_list", ("region", "list"), "kde_region_list"),
     OperationSurface("region_show", ("region", "show"), "kde_region_show"),
     OperationSurface("region_delete", ("region", "delete"), "kde_region_delete"),

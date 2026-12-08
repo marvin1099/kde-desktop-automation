@@ -37,6 +37,7 @@ class RegionStore:
         record = {
             "region_id": region_id,
             "target": target,
+            "kind": "output",
             "display_name": display_name,
             "x": x,
             "y": y,
@@ -45,6 +46,63 @@ class RegionStore:
         }
         self._write_record(record)
         return record
+
+    def create_window(
+        self,
+        *,
+        target: str,
+        window_id: str,
+        app_id: str | None,
+        pid: int | None,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any]:
+        _validate_target(target)
+        if not isinstance(window_id, str) or not window_id or len(window_id) > 64:
+            raise InteractionError(
+                "invalid_window_id",
+                "A window UUID is required for a window-anchored region.",
+                details={"window_id": window_id},
+            )
+        if (
+            any(type(value) is not int for value in (x, y, width, height))
+            or x < 0
+            or y < 0
+            or width < 1
+            or height < 1
+        ):
+            raise InteractionError(
+                "invalid_region_geometry",
+                "Window-local region coordinates must be integers within the window frame.",
+                details={"x": x, "y": y, "width": width, "height": height},
+            )
+        region_id = f"region-{uuid4().hex[:12]}"
+        record = {
+            "region_id": region_id,
+            "target": target,
+            "kind": "window",
+            "window_id": window_id,
+            "app_id": app_id,
+            "pid": pid,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+        }
+        self._write_record(record)
+        return record
+
+    def update(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Overwrite one stored region record after validating its shape."""
+        normalized = self._read_record_path(
+            record if isinstance(record, dict) else {},
+            path=None,
+            expected_id=record.get("region_id") if isinstance(record, dict) else None,
+        )
+        self._write_record(normalized)
+        return normalized
 
     def list(self, *, target: str | None = None) -> list[dict[str, Any]]:
         if target is not None:
@@ -128,12 +186,21 @@ class RegionStore:
                 "A saved desktop region record could not be read.",
                 details={"path": str(path), "reason": str(exc)},
             ) from exc
+        return self._read_record_path(record, path=path, expected_id=None)
+
+    def _read_record_path(
+        self,
+        record: object,
+        *,
+        path: Path | None,
+        expected_id: str | None,
+    ) -> dict[str, Any]:
         if not isinstance(record, dict):
             raise _invalid_record(path)
         try:
             region_id = record["region_id"]
             target = record["target"]
-            display_name = record["display_name"]
+            kind = record.get("kind", "output")
             x, y, width, height = (
                 record["x"],
                 record["y"],
@@ -143,9 +210,8 @@ class RegionStore:
             if (
                 not isinstance(region_id, str)
                 or not _REGION_ID.fullmatch(region_id)
-                or path.name != f"{region_id}.json"
-                or not isinstance(display_name, str)
-                or not display_name
+                or (expected_id is not None and region_id != expected_id)
+                or (path is not None and path.name != f"{region_id}.json")
                 or any(type(value) is not int for value in (x, y, width, height))
                 or x < 0
                 or y < 0
@@ -154,19 +220,42 @@ class RegionStore:
             ):
                 raise _invalid_record(path)
             _validate_target(target)
+            normalized: dict[str, Any] = {
+                "region_id": region_id,
+                "target": target,
+                "kind": kind,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+            }
+            if kind == "output":
+                display_name = record["display_name"]
+                if not isinstance(display_name, str) or not display_name:
+                    raise _invalid_record(path)
+                normalized["display_name"] = display_name
+            elif kind == "window":
+                window_id = record["window_id"]
+                app_id = record.get("app_id")
+                pid = record.get("pid")
+                if (
+                    not isinstance(window_id, str)
+                    or not window_id
+                    or len(window_id) > 64
+                    or app_id is not None
+                    and (not isinstance(app_id, str) or not app_id or len(app_id) > 512)
+                    or pid is not None
+                    and (isinstance(pid, bool) or not isinstance(pid, int) or pid < 1)
+                ):
+                    raise _invalid_record(path)
+                normalized["window_id"] = window_id
+                normalized["app_id"] = app_id
+                normalized["pid"] = pid
+            else:
+                raise _invalid_record(path)
+            return normalized
         except (KeyError, InteractionError) as exc:
-            if isinstance(exc, InteractionError):
-                raise _invalid_record(path) from exc
             raise _invalid_record(path) from exc
-        return {
-            "region_id": region_id,
-            "target": target,
-            "display_name": display_name,
-            "x": x,
-            "y": y,
-            "width": width,
-            "height": height,
-        }
 
     def _ensure_root(self) -> None:
         try:
@@ -209,9 +298,9 @@ def _validate_target(target: object) -> None:
         ) from exc
 
 
-def _invalid_record(path: Path) -> InteractionError:
+def _invalid_record(path: Path | None) -> InteractionError:
     return InteractionError(
         "region_record_invalid",
         "A saved desktop region record has an invalid shape.",
-        details={"path": str(path)},
+        details={} if path is None else {"path": str(path)},
     )

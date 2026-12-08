@@ -707,19 +707,135 @@ class DesktopOperations:
             width=width,
             height=height,
         )
-        return self._public_region(record, display)
+        return self._public_region(
+            {
+                "record": record,
+                "display": display,
+                "x": display["x"] + x,
+                "y": display["y"] + y,
+                "width": width,
+                "height": height,
+            }
+        )
+
+    def region_create_window(
+        self,
+        window_id: str,
+        *,
+        x: int = 0,
+        y: int = 0,
+        width: int | None = None,
+        height: int | None = None,
+        expected_app_id: str | None = None,
+        expected_pid: int | None = None,
+    ) -> dict[str, Any]:
+        """Create a region anchored to a window; local coordinates follow it."""
+        if any(type(value) is not int for value in (x, y)) or x < 0 or y < 0:
+            raise InteractionError(
+                "invalid_region_geometry",
+                "Window-local region offsets must be non-negative integers.",
+                details={"x": x, "y": y},
+            )
+        if (width is not None and (type(width) is not int or width < 1)) or (
+            height is not None and (type(height) is not int or height < 1)
+        ):
+            raise InteractionError(
+                "invalid_region_geometry",
+                "Window-local region dimensions must be positive integers.",
+                details={"width": width, "height": height},
+            )
+        window = self.window_inspect(window_id)["window"]
+        self._check_window_precondition(
+            window_id,
+            expected_app_id=expected_app_id,
+            expected_pid=expected_pid,
+            observed_window=window,
+        )
+        frame = _window_frame_geometry(window)
+        local_width = frame["width"] - x if width is None else width
+        local_height = frame["height"] - y if height is None else height
+        if x + local_width > frame["width"] or y + local_height > frame["height"]:
+            raise InteractionError(
+                "invalid_region_bounds",
+                "The window-local region must fit within the anchor window's frame.",
+                details={
+                    "window_id": window["window_id"],
+                    "window_frame": frame,
+                    "region": {"x": x, "y": y, "width": local_width, "height": local_height},
+                },
+            )
+        raw_app_id = window.get("app_id")
+        raw_pid = window.get("pid")
+        record = self._regions().create_window(
+            target=self._target_id(),
+            window_id=str(window["window_id"]),
+            app_id=raw_app_id if isinstance(raw_app_id, str) and raw_app_id else None,
+            pid=(
+                raw_pid
+                if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0
+                else None
+            ),
+            x=x,
+            y=y,
+            width=local_width,
+            height=local_height,
+        )
+        return self._public_region(self._resolve_region(record["region_id"]))
+
+    def region_rebind(
+        self,
+        region_id: str,
+        window_id: str,
+        *,
+        expected_app_id: str | None = None,
+        expected_pid: int | None = None,
+    ) -> dict[str, Any]:
+        """Attach an existing window-anchored region to a new window."""
+        record = self._regions().get(region_id)
+        self._require_target_id(record)
+        if record.get("kind") != "window":
+            raise InteractionError(
+                "invalid_region_kind",
+                "Only window-anchored regions can be rebound; recreate output regions.",
+                details={"region_id": region_id, "kind": record.get("kind")},
+            )
+        window = self.window_inspect(window_id)["window"]
+        self._check_window_precondition(
+            window_id,
+            expected_app_id=expected_app_id,
+            expected_pid=expected_pid,
+            observed_window=window,
+        )
+        _window_frame_geometry(window)
+        raw_app_id = window.get("app_id")
+        raw_pid = window.get("pid")
+        updated = self._regions().update(
+            {
+                **record,
+                "window_id": str(window["window_id"]),
+                "app_id": raw_app_id if isinstance(raw_app_id, str) and raw_app_id else None,
+                "pid": (
+                    raw_pid
+                    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0
+                    else None
+                ),
+            }
+        )
+        return self._public_region(self._resolve_region(updated["region_id"]))
 
     def region_list(self) -> dict[str, Any]:
         records = self._regions().list(target=self._target_id())
         return {
             "target": self._target(),
             "count": len(records),
-            "regions": [self._public_region(record) for record in records],
+            "regions": [
+                self._public_region({"record": record, "display": None}) for record in records
+            ],
         }
 
     def region_show(self, region_id: str) -> dict[str, Any]:
-        record, display = self._resolve_region(region_id)
-        return self._public_region(record, display)
+        resolved = self._resolve_region(region_id)
+        return self._public_region(resolved)
 
     def region_observe(
         self,
@@ -729,16 +845,18 @@ class DesktopOperations:
         overwrite: bool = False,
     ) -> dict[str, Any]:
         """Capture a region and return only the structured context intersecting it."""
-        record, display = self._resolve_region(region_id)
-        desktop_x = display["x"] + record["x"]
-        desktop_y = display["y"] + record["y"]
+        resolved = self._resolve_region(region_id)
+        desktop_x = resolved["x"]
+        desktop_y = resolved["y"]
+        region_width = resolved["width"]
+        region_height = resolved["height"]
         if self._user_desktop is not None:
             screenshot = self._user_desktop.screenshot_area(
                 screenshot_output,
                 x=desktop_x,
                 y=desktop_y,
-                width=record["width"],
-                height=record["height"],
+                width=region_width,
+                height=region_height,
                 overwrite=overwrite,
             )
         else:
@@ -747,16 +865,16 @@ class DesktopOperations:
                 screenshot_output,
                 x=desktop_x,
                 y=desktop_y,
-                width=record["width"],
-                height=record["height"],
+                width=region_width,
+                height=region_height,
                 overwrite=overwrite,
             )
 
         region_bounds = {
             "x": desktop_x,
             "y": desktop_y,
-            "width": record["width"],
-            "height": record["height"],
+            "width": region_width,
+            "height": region_height,
         }
         windows_result = self.window_list()
         windows = _windows_intersecting_region(windows_result["windows"], region_bounds)
@@ -777,8 +895,8 @@ class DesktopOperations:
             inside = (
                 _is_finite_number(pointer_x)
                 and _is_finite_number(pointer_y)
-                and desktop_x <= pointer_x < desktop_x + record["width"]
-                and desktop_y <= pointer_y < desktop_y + record["height"]
+                and desktop_x <= pointer_x < desktop_x + region_width
+                and desktop_y <= pointer_y < desktop_y + region_height
             )
             pointer: dict[str, Any] = {
                 "available": True,
@@ -798,7 +916,7 @@ class DesktopOperations:
                 "error": {"code": exc.code, "message": exc.message},
             }
 
-        public_region = self._public_region(record, display)
+        public_region = self._public_region(resolved)
         screenshot_scale = screenshot.get("scale")
         return {
             "target": self._target(),
@@ -818,7 +936,7 @@ class DesktopOperations:
             "window_count": len(windows),
             "windows": windows,
             "display_count": 1,
-            "displays": [display],
+            "displays": [resolved["display"]],
             "screenshot": screenshot,
             "screenshot_mapping": {
                 "status": "region_capture",
@@ -860,10 +978,10 @@ class DesktopOperations:
         *,
         button: str = "left",
     ) -> dict[str, Any]:
-        record, display = self._resolve_region(region_id)
-        _validate_region_point(record, x, y)
-        desktop_x = display["x"] + record["x"] + x
-        desktop_y = display["y"] + record["y"] + y
+        resolved = self._resolve_region(region_id)
+        _validate_region_point(region_id, resolved["width"], resolved["height"], x, y)
+        desktop_x = resolved["x"] + x
+        desktop_y = resolved["y"] + y
         result = self.input_click_at(desktop_x, desktop_y, button=button)
         return result | {
             "region_id": region_id,
@@ -885,11 +1003,11 @@ class DesktopOperations:
         hold_ms: int = DEFAULT_DRAG_HOLD_MS,
         end_pause_ms: int = DEFAULT_DRAG_END_PAUSE_MS,
     ) -> dict[str, Any]:
-        record, display = self._resolve_region(region_id)
-        _validate_region_point(record, start_x, start_y)
-        _validate_region_point(record, end_x, end_y)
-        origin_x = display["x"] + record["x"]
-        origin_y = display["y"] + record["y"]
+        resolved = self._resolve_region(region_id)
+        _validate_region_point(region_id, resolved["width"], resolved["height"], start_x, start_y)
+        _validate_region_point(region_id, resolved["width"], resolved["height"], end_x, end_y)
+        origin_x = resolved["x"]
+        origin_y = resolved["y"]
         result = self.input_drag(
             origin_x + start_x,
             origin_y + start_y,
@@ -1005,12 +1123,11 @@ class DesktopOperations:
                 },
             )
 
-    def _resolve_region(
-        self,
-        region_id: str,
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _resolve_region(self, region_id: str) -> dict[str, Any]:
         record = self._regions().get(region_id)
         self._require_target_id(record)
+        if record.get("kind") == "window":
+            return self._resolve_anchored_region(record)
         displays = self.display_list()["displays"]
         try:
             display = _find_display(displays, record["display_name"])
@@ -1044,32 +1161,156 @@ class DesktopOperations:
                     },
                 },
             )
-        return record, display
+        return {
+            "record": record,
+            "display": display,
+            "x": display["x"] + record["x"],
+            "y": display["y"] + record["y"],
+            "width": record["width"],
+            "height": record["height"],
+        }
 
-    def _public_region(
+    def _resolve_anchored_region(self, record: dict[str, Any]) -> dict[str, Any]:
+        window = self._inspect_anchor_window(record)
+        frame = _window_frame_geometry(window)
+        origin_x = frame["x"] + record["x"]
+        origin_y = frame["y"] + record["y"]
+        width = min(record["width"], frame["x"] + frame["width"] - origin_x)
+        height = min(record["height"], frame["y"] + frame["height"] - origin_y)
+        if width < 1 or height < 1:
+            raise InteractionError(
+                "stale_region",
+                "The anchor window no longer fits the region rectangle. "
+                "Rebind or recreate the region.",
+                details={
+                    "region_id": record["region_id"],
+                    "window_id": record["window_id"],
+                    "window_frame": frame,
+                    "region": {
+                        "x": record["x"],
+                        "y": record["y"],
+                        "width": record["width"],
+                        "height": record["height"],
+                    },
+                },
+            )
+        display = self._display_for_rect(origin_x, origin_y, width, height)
+        return {
+            "record": record,
+            "display": display,
+            "x": origin_x,
+            "y": origin_y,
+            "width": width,
+            "height": height,
+            "window": window,
+        }
+
+    def _inspect_anchor_window(self, record: dict[str, Any]) -> dict[str, Any]:
+        window_id = record["window_id"]
+        try:
+            window = cast("dict[str, Any]", self.window_inspect(window_id)["window"])
+        except InteractionError as exc:
+            raise InteractionError(
+                "stale_target",
+                "The region's anchor window no longer exists. List windows and rebind "
+                "or recreate the region.",
+                details={"region_id": record["region_id"], "window_id": window_id},
+            ) from exc
+        expected = {"app_id": record.get("app_id"), "pid": record.get("pid")}
+        mismatches = {
+            field: {"expected": value, "observed": window.get(field)}
+            for field, value in expected.items()
+            if value is not None and window.get(field) != value
+        }
+        if mismatches:
+            raise InteractionError(
+                "stale_target",
+                "The anchor window no longer matches the region's recorded identity. "
+                "Rebind the region to the current window.",
+                details={
+                    "region_id": record["region_id"],
+                    "window_id": window_id,
+                    "mismatches": mismatches,
+                },
+            )
+        return window
+
+    def _display_for_rect(
         self,
-        record: dict[str, Any],
-        display: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any] | None:
+        displays = cast("list[dict[str, Any]]", self.display_list()["displays"])
+        if not displays:
+            return None
+        center_x = x + width / 2
+        center_y = y + height / 2
+        for display in displays:
+            if (
+                display["x"] <= center_x < display["x"] + display["width"]
+                and display["y"] <= center_y < display["y"] + display["height"]
+            ):
+                return display
+        best_overlap = -1
+        best = displays[0]
+        for display in displays:
+            overlap_x = max(
+                0, min(x + width, display["x"] + display["width"]) - max(x, display["x"])
+            )
+            overlap_y = max(
+                0, min(y + height, display["y"] + display["height"]) - max(y, display["y"])
+            )
+            overlap = overlap_x * overlap_y
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best = display
+        return best
+
+    def _public_region(self, resolved: dict[str, Any]) -> dict[str, Any]:
+        record = resolved["record"]
+        display = resolved.get("display")
         self._require_target_id(record)
+        kind = record.get("kind", "output")
         result: dict[str, Any] = {
             "region_id": record["region_id"],
             "target": self._target(),
-            "display_name": record["display_name"],
+            "kind": kind,
             "geometry": {
                 "x": record["x"],
                 "y": record["y"],
                 "width": record["width"],
                 "height": record["height"],
-                "coordinate_space": "display-local-logical-pixels",
+                "coordinate_space": (
+                    "window-local-logical-pixels"
+                    if kind == "window"
+                    else "display-local-logical-pixels"
+                ),
             },
         }
+        if kind == "output":
+            result["display_name"] = record["display_name"]
+        else:
+            anchor: dict[str, Any] = {
+                "kind": "window",
+                "window_id": record["window_id"],
+                "app_id": record.get("app_id"),
+                "pid": record.get("pid"),
+            }
+            window = resolved.get("window")
+            if window is not None:
+                anchor["window_title"] = window.get("title")
+                anchor["window_geometry"] = _window_frame_geometry(window) | {
+                    "coordinate_space": "logical-desktop-pixels"
+                }
+            result["anchor"] = anchor
         if display is not None:
             result["desktop_geometry"] = {
-                "x": display["x"] + record["x"],
-                "y": display["y"] + record["y"],
-                "width": record["width"],
-                "height": record["height"],
+                "x": resolved["x"],
+                "y": resolved["y"],
+                "width": resolved["width"],
+                "height": resolved["height"],
                 "coordinate_space": "logical-desktop-pixels",
             }
         return result
@@ -1494,22 +1735,39 @@ def _find_display(displays: list[dict[str, Any]], name: str) -> dict[str, Any]:
     return display
 
 
-def _validate_region_point(record: dict[str, Any], x: int, y: int) -> None:
+def _validate_region_point(region_id: str, width: int, height: int, x: int, y: int) -> None:
     if type(x) is not int or type(y) is not int:
         raise InteractionError(
             "invalid_region_coordinate",
             "Region-local pointer coordinates must be integers.",
         )
-    if not (0 <= x < record["width"] and 0 <= y < record["height"]):
+    if not (0 <= x < width and 0 <= y < height):
         raise InteractionError(
             "region_coordinate_out_of_bounds",
             "The pointer coordinate must lie inside the selected region.",
             details={
-                "region_id": record["region_id"],
+                "region_id": region_id,
                 "point": {"x": x, "y": y},
-                "region_size": {"width": record["width"], "height": record["height"]},
+                "region_size": {"width": width, "height": height},
             },
         )
+
+
+def _window_frame_geometry(window: dict[str, Any]) -> dict[str, int]:
+    geometry = window.get("geometry")
+    if (
+        not isinstance(geometry, dict)
+        or geometry.get("coordinate_space") != "logical-desktop-pixels"
+        or any(type(geometry.get(field)) is not int for field in ("x", "y", "width", "height"))
+        or geometry["width"] < 1
+        or geometry["height"] < 1
+    ):
+        raise InteractionError(
+            "invalid_backend_data",
+            "The anchor window has no usable logical-desktop frame geometry.",
+            details={"window_id": window.get("window_id") if isinstance(window, dict) else None},
+        )
+    return {field: geometry[field] for field in ("x", "y", "width", "height")}
 
 
 def _windows_intersecting_region(

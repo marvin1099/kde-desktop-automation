@@ -198,8 +198,27 @@ several windows, or the rectangle they span, and keep a region within one
 output — when windows span more than one output, use one region per output or
 pick the output holding the interactive controls. Recreate or widen the region
 only when the task moves or outgrows it.
-The output name anchors the region if a monitor's desktop origin moves; if the
-output disappears or shrinks so the rectangle no longer fits, the handle
+
+`region create-window WINDOW_ID [X Y WIDTH HEIGHT]` creates a **window-anchored**
+region: coordinates are window-local, and every later use re-reads the anchor
+window so the region follows moves and resizes (shrinking is clamped; an empty
+intersection fails closed). Recorded app-ID/PID identity is re-checked on each
+use; a mismatch or a closed window fails with `stale_target`. Rebind a handle
+to a new window after an app restart with
+`region rebind REGION_ID NEW_WINDOW_ID`. Panels and the desktop-icons surface
+are windows (`app-id org.kde.plasmashell`), so bar and desktop-icon regions are
+anchored regions over those windows:
+
+```bash
+kde-desktop --session user-desktop window find --app-id org.kde.plasmashell --json
+kde-desktop --session user-desktop region create-window PANEL_WINDOW_UUID --json
+kde-desktop --session user-desktop region observe REGION_ID \
+  --screenshot-output /tmp/panel.png --json
+kde-desktop --session user-desktop region click REGION_ID 120 8 --json
+```
+
+The output name anchors output regions if a monitor's desktop origin moves; if
+the output disappears or shrinks so the rectangle no longer fits, the handle
 becomes stale and must be recreated. `region list`, `show`, and `delete` manage
 saved handles.
 

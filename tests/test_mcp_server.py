@@ -222,6 +222,40 @@ class FakeOperations:
             "geometry": {"x": x, "y": y, "width": width, "height": height},
         }
 
+    def region_create_window(
+        self,
+        window_id: str,
+        *,
+        x: int = 0,
+        y: int = 0,
+        width: int | None = None,
+        height: int | None = None,
+        expected_app_id: str | None = None,
+        expected_pid: int | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "region_id": "region-0123456789ab",
+            "kind": "window",
+            "anchor": {"window_id": window_id, "app_id": expected_app_id, "pid": expected_pid},
+            "geometry": {"x": x, "y": y, "width": width, "height": height},
+        }
+
+    def region_rebind(
+        self,
+        region_id: str,
+        window_id: str,
+        *,
+        expected_app_id: str | None = None,
+        expected_pid: int | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "target": {"kind": self.session},
+            "region_id": region_id,
+            "kind": "window",
+            "anchor": {"window_id": window_id, "app_id": expected_app_id, "pid": expected_pid},
+        }
+
     def region_list(self) -> dict[str, Any]:
         return {"target": {"kind": self.session}, "count": 0, "regions": []}
 
@@ -491,6 +525,8 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_pointer_position",
         "kde_display_list",
         "kde_region_create",
+        "kde_region_create_window",
+        "kde_region_rebind",
         "kde_region_list",
         "kde_region_show",
         "kde_region_delete",
@@ -553,6 +589,8 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_pointer_position",
         "kde_display_list",
         "kde_region_create",
+        "kde_region_create_window",
+        "kde_region_rebind",
         "kde_region_list",
         "kde_region_show",
         "kde_region_delete",
@@ -807,6 +845,41 @@ def test_mcp_region_click_requires_explicit_target_and_uses_region_local_point()
         "button": "right",
     }
     assert FakeOperations.selected_sessions == [session_id]
+
+
+def test_mcp_region_create_window_and_rebind_use_explicit_session() -> None:
+    server = _server()
+    session_id = "agent-123456789abc"
+
+    async def invoke_all() -> list[CallToolResult]:
+        return [
+            await server.call_tool(
+                "kde_region_create_window",
+                {
+                    "session": session_id,
+                    "window_id": "87157adb-32b6-4afa-8470-be07a3e3e394",
+                    "expected_app_id": "org.example.app",
+                },
+            ),
+            await server.call_tool(
+                "kde_region_rebind",
+                {
+                    "session": session_id,
+                    "region_id": "region-0123456789ab",
+                    "window_id": "87157adb-32b6-4afa-8470-be07a3e3e394",
+                },
+            ),
+        ]
+
+    results = asyncio.run(invoke_all())
+
+    assert all(isinstance(result, CallToolResult) and result.isError is False for result in results)
+    created = results[0].structuredContent["data"]
+    rebound = results[1].structuredContent["data"]
+    assert created["kind"] == "window"
+    assert created["anchor"]["app_id"] == "org.example.app"
+    assert rebound["region_id"] == "region-0123456789ab"
+    assert FakeOperations.selected_sessions == [session_id, session_id]
 
 
 def test_mcp_region_observe_embeds_cropped_screenshot() -> None:

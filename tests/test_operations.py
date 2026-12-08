@@ -40,6 +40,13 @@ class FakeManager:
                 "window_id": window_id,
                 "app_id": "org.kde.kate",
                 "pid": 1234,
+                "geometry": {
+                    "x": 10,
+                    "y": 20,
+                    "width": 800,
+                    "height": 600,
+                    "coordinate_space": "logical-desktop-pixels",
+                },
             },
         }
 
@@ -151,6 +158,8 @@ class FakeUserDesktop:
         self.window_identity = {"app_id": "org.kde.kate", "pid": 1234}
         self.pointer = {"x": 15, "y": 25}
         self.move_ignored = False
+        self.window_records: dict[str, dict[str, Any]] = {}
+        self.missing_windows: set[str] = set()
         self.display_geometry = {
             "name": "DP-1",
             "x": 0,
@@ -219,6 +228,15 @@ class FakeUserDesktop:
 
     def inspect_window(self, window_id: str) -> dict[str, Any]:
         self.calls.append(("inspect_window", window_id))
+        if window_id in self.missing_windows:
+            raise InteractionError(
+                "stale_target",
+                "The selected window no longer exists in the live KDE session.",
+                details={"window_id": window_id},
+            )
+        anchored = self.window_records.get(window_id)
+        if anchored is not None:
+            return {"target": {"kind": "user-desktop"}, "window": anchored}
         return {
             "target": {"kind": "user-desktop"},
             "window": {
@@ -1136,3 +1154,186 @@ def test_private_observe_includes_remaining_lease_and_live_observe_omits_it() ->
     assert lease["lease_indefinite"] is False
     assert 7_000 < lease["remaining_seconds"] <= 7_201
     assert "kde_session_extend" in lease["extend"]
+
+
+def _anchored_window(window_id: str, x: int, y: int) -> dict[str, Any]:
+    return {
+        "window_id": window_id,
+        "title": "Example",
+        "app_id": "org.example.app",
+        "pid": 4321,
+        "geometry": {
+            "x": x,
+            "y": y,
+            "width": 400,
+            "height": 300,
+            "coordinate_space": "logical-desktop-pixels",
+        },
+    }
+
+
+def test_window_anchored_region_follows_the_window(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor")
+
+    assert region["kind"] == "window"
+    assert region["anchor"]["window_id"] == "w-anchor"
+    assert region["anchor"]["app_id"] == "org.example.app"
+    assert region["geometry"]["coordinate_space"] == "window-local-logical-pixels"
+    assert region["desktop_geometry"] == {
+        "x": 100,
+        "y": 50,
+        "width": 400,
+        "height": 300,
+        "coordinate_space": "logical-desktop-pixels",
+    }
+
+    # The window moved: same region-local point resolves to the new position.
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 500, 200)
+    operations.region_click_at(region["region_id"], 10, 20)
+
+    assert ("click_at", 510, 220, "left") in backend.calls
+
+
+def test_window_anchored_region_fails_closed_on_stale_anchor(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor")
+    backend.missing_windows.add("w-anchor")
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_click_at(region["region_id"], 1, 2)
+
+    assert error.value.code == "stale_target"
+    assert "rebind" in error.value.message.lower()
+
+
+def test_window_anchored_region_rejects_identity_drift_and_rebinds(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor")
+
+    # Different window reusing the same UUID with a changed app identity.
+    drifted = _anchored_window("w-anchor", 100, 50)
+    drifted["app_id"] = "org.example.other"
+    backend.window_records["w-anchor"] = drifted
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_click_at(region["region_id"], 1, 2)
+
+    assert error.value.code == "stale_target"
+    assert error.value.details["mismatches"]["app_id"]["observed"] == "org.example.other"
+
+    # Rebinding to a fresh window keeps the handle usable.
+    backend.window_records["w-new"] = _anchored_window("w-new", 30, 40)
+    rebound = operations.region_rebind(region["region_id"], "w-new")
+
+    assert rebound["anchor"]["window_id"] == "w-new"
+    operations.region_click_at(region["region_id"], 5, 5)
+    assert ("click_at", 35, 45, "left") in backend.calls
+
+
+def test_window_anchored_region_supports_subrects_and_clamps_resizes(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor", x=10, y=20, width=100, height=50)
+
+    assert region["desktop_geometry"] == {
+        "x": 110,
+        "y": 70,
+        "width": 100,
+        "height": 50,
+        "coordinate_space": "logical-desktop-pixels",
+    }
+    with pytest.raises(InteractionError) as error:
+        operations.region_create_window("w-anchor", x=390, y=0, width=20, height=10)
+    assert error.value.code == "invalid_region_bounds"
+
+    # Window shrinks below the stored rect: the effective region clamps and
+    # stays usable with the same local coordinates.
+    shrunk = _anchored_window("w-anchor", 100, 50)
+    shrunk["geometry"]["width"] = 80
+    shrunk["geometry"]["height"] = 40
+    backend.window_records["w-anchor"] = shrunk
+
+    shown = operations.region_show(region["region_id"])
+    assert shown["desktop_geometry"] == {
+        "x": 110,
+        "y": 70,
+        "width": 70,
+        "height": 20,
+        "coordinate_space": "logical-desktop-pixels",
+    }
+
+    # Shrink past the offset so the intersection becomes empty: fail closed.
+    tiny = _anchored_window("w-anchor", 100, 50)
+    tiny["geometry"]["width"] = 8
+    tiny["geometry"]["height"] = 8
+    backend.window_records["w-anchor"] = tiny
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_show(region["region_id"])
+    assert error.value.code == "stale_region"
+
+
+def test_region_store_roundtrips_both_region_kinds(tmp_path) -> None:
+    store = RegionStore(tmp_path / "regions")
+    output_region = store.create(
+        target="user-desktop",
+        display_name="DP-1",
+        x=1,
+        y=2,
+        width=30,
+        height=40,
+    )
+    window_region = store.create_window(
+        target="agent-0123456789ab",
+        window_id="w-1",
+        app_id="org.example.app",
+        pid=7,
+        x=3,
+        y=4,
+        width=50,
+        height=60,
+    )
+
+    assert store.get(output_region["region_id"])["kind"] == "output"
+    reloaded = store.get(window_region["region_id"])
+    assert reloaded["kind"] == "window"
+    assert reloaded["window_id"] == "w-1"
+    assert reloaded["app_id"] == "org.example.app"
+    assert reloaded["pid"] == 7
+
+    reloaded["app_id"] = "org.example.other"
+    store.update(reloaded)
+    assert store.get(window_region["region_id"])["app_id"] == "org.example.other"
+
+    # Legacy records without a kind stay readable as output regions.
+    legacy_path = tmp_path / "regions" / "region-aaaaaaaaaaaa.json"
+    legacy_path.write_text(
+        '{"region_id": "region-aaaaaaaaaaaa", "target": "user-desktop", '
+        '"display_name": "DP-1", "x": 0, "y": 0, "width": 10, "height": 10}',
+        encoding="utf-8",
+    )
+    assert store.get("region-aaaaaaaaaaaa")["kind"] == "output"
