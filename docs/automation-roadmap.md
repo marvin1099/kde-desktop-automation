@@ -163,9 +163,10 @@ properties can be tested.
 Observed agent sessions show two recurring failure classes — coordinate
 over-correction loops and unused regions — and a proven external interaction
 model suggests concrete fixes (window-anchored dynamic regions, post-action
-settle evidence, bounded screenshot downscaling, anchor-first guidance).
-The analysis and prioritized plan live in
-[`agent-consistency.md`](agent-consistency.md).
+settle evidence, bounded screenshot downscaling, anchor-first guidance). The
+consolidated, prioritized plan — including the region-change wait, crop-to-window
+mapping, desktop-entry launch, and the visible desktop-extension output — lives
+in [`agent-consistency.md`](agent-consistency.md).
 
 - The CLI should keep global target placement visible at both group and leaf
   help levels. Use `--json` in scripts rather than parsing the human-readable
