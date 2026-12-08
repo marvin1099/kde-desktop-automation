@@ -995,6 +995,7 @@ class KWinVirtualBackend:
         output: Path,
         *,
         overwrite: bool,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         self._require_running(session)
         return capture_fullscreen(
@@ -1002,6 +1003,7 @@ class KWinVirtualBackend:
             env=self.environment(session),
             overwrite=overwrite,
             expected_size=(session.width, session.height),
+            max_width=max_width,
         )
 
     def screenshot_area(
@@ -1014,6 +1016,7 @@ class KWinVirtualBackend:
         width: int,
         height: int,
         overwrite: bool,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         self._require_running(session)
         return capture_area(
@@ -1024,6 +1027,7 @@ class KWinVirtualBackend:
             height=height,
             env=self.environment(session),
             overwrite=overwrite,
+            max_width=max_width,
         )
 
     def screenshot_window(
@@ -1033,6 +1037,8 @@ class KWinVirtualBackend:
         output: Path,
         *,
         overwrite: bool,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         self._require_running(session)
         return capture_window(
@@ -1040,6 +1046,8 @@ class KWinVirtualBackend:
             window_id=window_id,
             env=self.environment(session),
             overwrite=overwrite,
+            include_shadow=include_shadow,
+            max_width=max_width,
         )
 
     def environment(self, session: SessionRecord) -> dict[str, str]:

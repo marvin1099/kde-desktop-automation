@@ -976,6 +976,8 @@ def test_window_screenshot_cli_uses_shared_selected_window_operation(monkeypatch
             overwrite=False,
             expected_app_id=None,
             expected_pid=None,
+            include_shadow=True,
+            max_width=None,
         ):
             calls.append(
                 (
@@ -985,6 +987,8 @@ def test_window_screenshot_cli_uses_shared_selected_window_operation(monkeypatch
                     overwrite,
                     expected_app_id,
                     expected_pid,
+                    include_shadow,
+                    max_width,
                 )
             )
             return {
@@ -1011,7 +1015,7 @@ def test_window_screenshot_cli_uses_shared_selected_window_operation(monkeypatch
     )
 
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert calls == [("user-desktop", window_id, output, True, None, None)]
+    assert calls == [("user-desktop", window_id, output, True, None, None, True, None)]
     payload = json.loads(result.stdout)
     assert payload["data"]["target"]["window_id"] == window_id
     assert payload["data"]["focus_changed"] is False

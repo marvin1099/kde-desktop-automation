@@ -165,7 +165,13 @@ class FakeOperations:
     def capabilities(self) -> dict[str, Any]:
         return {"capabilities": {"screenshot.capture": self.screenshot_available}}
 
-    def observe(self, *, screenshot_output: Path | None = None, overwrite: bool = False):
+    def observe(
+        self,
+        *,
+        screenshot_output: Path | None = None,
+        overwrite: bool = False,
+        max_width: int | None = None,
+    ):
         del overwrite
         if screenshot_output is not None:
             screenshot_output.write_bytes(self.screenshot_png)
@@ -291,6 +297,7 @@ class FakeOperations:
         *,
         screenshot_output: Path,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         del overwrite
         screenshot_output.write_bytes(self.screenshot_png)
@@ -495,10 +502,22 @@ class FakeOperations:
             "released": True,
         }
 
-    def screenshot(self, output: Path, *, overwrite: bool = False) -> dict[str, Any]:
+    def screenshot(
+        self,
+        output: Path,
+        *,
+        overwrite: bool = False,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
         del overwrite
         output.write_bytes(self.screenshot_png)
-        return {"target": {"kind": self.session}, "path": str(output), "width": 1, "height": 1}
+        return {
+            "target": {"kind": self.session},
+            "path": str(output),
+            "width": 1,
+            "height": 1,
+            "max_width": max_width,
+        }
 
     def screenshot_window(
         self,
@@ -508,6 +527,8 @@ class FakeOperations:
         overwrite: bool = False,
         expected_app_id: str | None = None,
         expected_pid: int | None = None,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         del overwrite
         output.write_bytes(self.screenshot_png)

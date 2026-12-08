@@ -63,6 +63,7 @@ class SessionBackend(Protocol):
         output: Path,
         *,
         overwrite: bool,
+        max_width: int | None = None,
     ) -> dict[str, object]: ...
 
     def screenshot_area(
@@ -75,6 +76,7 @@ class SessionBackend(Protocol):
         width: int,
         height: int,
         overwrite: bool,
+        max_width: int | None = None,
     ) -> dict[str, object]: ...
 
     def screenshot_window(
@@ -84,6 +86,8 @@ class SessionBackend(Protocol):
         output: Path,
         *,
         overwrite: bool,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, object]: ...
 
     def launch_application(
@@ -585,9 +589,10 @@ class SessionManager:
         output: Path,
         *,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         record = self._require_running(session_id)
-        capture = self.backend.screenshot(record, output, overwrite=overwrite)
+        capture = self.backend.screenshot(record, output, overwrite=overwrite, max_width=max_width)
         return capture | {
             "target": {"kind": "agent-session", "session_id": session_id},
             "coordinate_space": "screenshot-pixels",
@@ -603,6 +608,7 @@ class SessionManager:
         width: int,
         height: int,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         record = self._require_running(session_id)
         capture = self.backend.screenshot_area(
@@ -613,6 +619,7 @@ class SessionManager:
             width=width,
             height=height,
             overwrite=overwrite,
+            max_width=max_width,
         )
         return capture | {
             "target": {"kind": "agent-session", "session_id": session_id},
@@ -626,6 +633,8 @@ class SessionManager:
         output: Path,
         *,
         overwrite: bool = False,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         record = self._require_running(session_id)
         capture = self.backend.screenshot_window(
@@ -633,6 +642,8 @@ class SessionManager:
             window_id,
             output,
             overwrite=overwrite,
+            include_shadow=include_shadow,
+            max_width=max_width,
         )
         return capture | {
             "target": {

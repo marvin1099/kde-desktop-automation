@@ -268,6 +268,7 @@ class DesktopOperations:
         *,
         screenshot_output: Path | None = None,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         """Collect one target-scoped desktop snapshot for an inspect/act/verify loop."""
         windows_result = self.window_list()
@@ -277,7 +278,9 @@ class DesktopOperations:
         screenshot: dict[str, Any] | None = None
         mapping: dict[str, Any] | None = None
         if screenshot_output is not None:
-            screenshot = self.screenshot(screenshot_output, overwrite=overwrite)
+            screenshot = self.screenshot(
+                screenshot_output, overwrite=overwrite, max_width=max_width
+            )
             mapping = _screenshot_mapping(screenshot, displays)
 
         try:
@@ -898,6 +901,7 @@ class DesktopOperations:
         *,
         screenshot_output: Path,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         """Capture a region and return only the structured context intersecting it."""
         resolved = self._resolve_region(region_id)
@@ -913,6 +917,7 @@ class DesktopOperations:
                 width=region_width,
                 height=region_height,
                 overwrite=overwrite,
+                max_width=max_width,
             )
         else:
             screenshot = self._private_manager().screenshot_area(
@@ -923,6 +928,7 @@ class DesktopOperations:
                 width=region_width,
                 height=region_height,
                 overwrite=overwrite,
+                max_width=max_width,
             )
 
         region_bounds = {
@@ -1143,11 +1149,17 @@ class DesktopOperations:
         self.region_observe(region_id, screenshot_output=capture_path, overwrite=True)
         return sha256(capture_path.read_bytes()).hexdigest()
 
-    def screenshot(self, output: Path, *, overwrite: bool = False) -> dict[str, Any]:
+    def screenshot(
+        self,
+        output: Path,
+        *,
+        overwrite: bool = False,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
         if self._user_desktop is not None:
-            return self._user_desktop.screenshot(output, overwrite=overwrite)
+            return self._user_desktop.screenshot(output, overwrite=overwrite, max_width=max_width)
         return self._private_manager().screenshot(
-            self._private_session_id(), output, overwrite=overwrite
+            self._private_session_id(), output, overwrite=overwrite, max_width=max_width
         )
 
     def _regions(self) -> RegionStore:
@@ -1435,6 +1447,8 @@ class DesktopOperations:
         overwrite: bool = False,
         expected_app_id: str | None = None,
         expected_pid: int | None = None,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         """Capture an exact window directly without activating it."""
         before = self.window_inspect(window_id)["window"]
@@ -1449,6 +1463,8 @@ class DesktopOperations:
                 window_id,
                 output,
                 overwrite=overwrite,
+                include_shadow=include_shadow,
+                max_width=max_width,
             )
         else:
             capture = self._private_manager().screenshot_window(
@@ -1456,6 +1472,8 @@ class DesktopOperations:
                 window_id,
                 output,
                 overwrite=overwrite,
+                include_shadow=include_shadow,
+                max_width=max_width,
             )
         after = self.window_inspect(window_id)["window"]
         if before.get("window_id") != after.get("window_id"):

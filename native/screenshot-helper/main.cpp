@@ -39,6 +39,8 @@ struct CaptureRequest {
     int y = 0;
     uint width = 0;
     uint height = 0;
+    int maxWidth = 0;
+    bool includeShadow = true;
 };
 
 void reportError(const QString &message)
@@ -69,17 +71,30 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
     bool hasY = false;
     bool hasWidth = false;
     bool hasHeight = false;
-    for (int index = 2; index < argc; index += 2) {
+    for (int index = 2; index < argc;) {
+        const QString option = QString::fromLocal8Bit(argv[index]);
+        if (option == QStringLiteral("--no-shadow")) {
+            request->includeShadow = false;
+            index += 1;
+            continue;
+        }
         if (index + 1 >= argc) {
             reportError(QStringLiteral("Every option must have a value."));
             return false;
         }
-        const QString option = QString::fromLocal8Bit(argv[index]);
         const QString value = QString::fromLocal8Bit(argv[index + 1]);
         if (option == QStringLiteral("--output")) {
             request->output = value;
         } else if (option == QStringLiteral("--window-id")) {
             request->windowId = value;
+        } else if (option == QStringLiteral("--max-width")) {
+            bool valid = false;
+            const int parsed = value.toInt(&valid);
+            if (!valid || parsed < 1 || parsed > 7680) {
+                reportError(QStringLiteral("--max-width must be an integer from 1 through 7680."));
+                return false;
+            }
+            request->maxWidth = parsed;
         } else if (option == QStringLiteral("--x")) {
             bool valid = false;
             request->x = value.toInt(&valid);
@@ -144,6 +159,10 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
         }
     } else if (hasX || hasY || hasWidth || hasHeight) {
         reportError(QStringLiteral("Area coordinates are valid only for capture-area."));
+        return false;
+    }
+    if (!request->includeShadow && request->mode != QStringLiteral("capture-window")) {
+        reportError(QStringLiteral("--no-shadow is valid only for capture-window."));
         return false;
     }
     return true;
@@ -215,7 +234,7 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
     };
     if (windowCapture) {
         options.insert(QStringLiteral("include-decoration"), true);
-        options.insert(QStringLiteral("include-shadow"), true);
+        options.insert(QStringLiteral("include-shadow"), request.includeShadow);
     }
 
     QDBusMessage message = QDBusMessage::createMethodCall(
@@ -301,7 +320,28 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
         reportError(QStringLiteral("Could not construct an image from KWin's raw pixels."));
         return false;
     }
-    const QImage image = wrapped.copy();
+    QImage image = wrapped.copy();
+
+    qint64 effectiveWidth = static_cast<qint64>(width);
+    qint64 effectiveHeight = static_cast<qint64>(height);
+    double effectiveScale = scale;
+    if (request.maxWidth > 0 && width > static_cast<quint64>(request.maxWidth)) {
+        const QImage scaled = image.scaledToWidth(
+            request.maxWidth,
+            Qt::TransformationMode::SmoothTransformation);
+        if (scaled.isNull() || scaled.width() < 1 || scaled.height() < 1) {
+            reportError(QStringLiteral("Could not downscale the captured screenshot."));
+            return false;
+        }
+        effectiveScale = scale * static_cast<double>(scaled.width())
+            / static_cast<double>(width);
+        result->insert(QStringLiteral("original_width"), static_cast<qint64>(width));
+        result->insert(QStringLiteral("original_height"), static_cast<qint64>(height));
+        result->insert(QStringLiteral("original_scale"), scale);
+        image = scaled;
+        effectiveWidth = scaled.width();
+        effectiveHeight = scaled.height();
+    }
 
     QSaveFile output(request.output);
     if (!output.open(QIODevice::WriteOnly)) {
@@ -322,9 +362,12 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
         return false;
     }
 
-    result->insert(QStringLiteral("width"), static_cast<qint64>(width));
-    result->insert(QStringLiteral("height"), static_cast<qint64>(height));
-    result->insert(QStringLiteral("scale"), scale);
+    result->insert(QStringLiteral("width"), effectiveWidth);
+    result->insert(QStringLiteral("height"), effectiveHeight);
+    result->insert(QStringLiteral("scale"), effectiveScale);
+    if (request.maxWidth > 0) {
+        result->insert(QStringLiteral("max_width"), request.maxWidth);
+    }
     if (windowCapture) {
         const QString capturedWindowId = metadata.value(QStringLiteral("windowId")).toString();
         if (!capturedWindowId.isEmpty() && QUuid(capturedWindowId) != QUuid(request.windowId)) {
@@ -332,6 +375,9 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
             return false;
         }
         result->insert(QStringLiteral("window_id"), request.windowId);
+        if (!request.includeShadow) {
+            result->insert(QStringLiteral("include_shadow"), false);
+        }
     }
     return true;
 }

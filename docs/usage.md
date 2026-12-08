@@ -57,7 +57,14 @@ private sessions created before installation so they receive the entry.
 Every capture reports freshness metadata: `captured_at` (UTC instant),
 `capture_sequence` (monotonic per server process), and `content_sha256` (image
 digest). Compare these between successive screenshots to detect stale, repeated,
-or unchanged frames instead of trusting appearance alone.
+or unchanged frames instead of trusting appearance alone. MCP-embedded captures
+are downscaled to `max_width` (default 1024 pixels; CLI file output stays
+native unless `--max-width` is given) so visual context stays small; results
+report the effective and original dimensions and the effective
+pixels-per-logical ratio, keeping coordinate math exact. Window captures
+exclude the shadow on request (`--no-shadow` / `include_shadow: false`), which
+makes the image cover the KWin frame exactly and adds a verified
+`frame_mapping` with the exact pixel-to-logical ratio.
 
 `session create` prints the generated ID and starts a six-hour lease by default.
 The independent lease monitor stops the private compositor and its tracked

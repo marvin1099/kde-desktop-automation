@@ -276,3 +276,65 @@ def test_capture_reports_freshness_metadata_for_stale_frame_detection(
     assert second["content_sha256"] == first["content_sha256"]
     captured_at = datetime.fromisoformat(first["captured_at"])
     assert datetime.now(UTC).replace(tzinfo=captured_at.tzinfo) - captured_at < timedelta(minutes=1)
+
+
+def test_capture_passes_max_width_and_reports_original_dimensions(tmp_path, monkeypatch) -> None:
+    output = tmp_path / "downscaled.png"
+
+    def fake_run(argv, *, env, timeout):
+        assert argv[-4:-2] == ["--max-width", "512"]
+        Path(argv[-1]).write_bytes(_png_image(256, 144))
+        return CommandResult(
+            tuple(argv),
+            0,
+            '{"width": 256, "height": 144, "scale": 0.5, '
+            '"original_width": 1024, "original_height": 576, "max_width": 512}',
+            "",
+        )
+
+    monkeypatch.setattr(screenshots, "run_command", fake_run)
+
+    result = screenshots.capture_fullscreen(output, env={}, max_width=512)
+
+    assert result["width"] == 256
+    assert result["original_width"] == 1024
+    assert result["original_height"] == 576
+    assert result["max_width"] == 512
+    assert result["scale"] == 0.5
+
+    with pytest.raises(InteractionError) as error:
+        screenshots.capture_fullscreen(output, env={}, overwrite=True, max_width=0)
+    assert error.value.code == "invalid_max_width"
+
+
+def test_window_capture_without_shadow_reports_exact_frame_mapping(tmp_path, monkeypatch) -> None:
+    output = tmp_path / "window.png"
+    window_id = "e1a03123-8d0c-488d-9d55-1be270c44d50"
+    seen: list[list[str]] = []
+
+    def fake_run(argv, *, env, timeout):
+        seen.append(list(argv))
+        Path(argv[-1]).write_bytes(_png_image(520, 360))
+        return CommandResult(
+            tuple(argv),
+            0,
+            json.dumps({"width": 520, "height": 360, "scale": 1.25, "window_id": window_id}),
+            "",
+        )
+
+    monkeypatch.setattr(screenshots, "run_command", fake_run)
+
+    with_shadow = screenshots.capture_window(output, window_id=window_id, env={})
+    without_shadow = screenshots.capture_window(
+        output,
+        window_id=window_id,
+        env={},
+        overwrite=True,
+        include_shadow=False,
+    )
+
+    assert "--no-shadow" not in seen[0]
+    assert "--no-shadow" in seen[1]
+    assert "frame_mapping" not in with_shadow
+    assert without_shadow["frame_mapping"]["status"] == "window_frame"
+    assert without_shadow["frame_mapping"]["pixels_per_logical_pixel"] == 1.25

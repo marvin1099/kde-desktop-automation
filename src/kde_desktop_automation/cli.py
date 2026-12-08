@@ -763,6 +763,14 @@ def screenshot_window(
     ),
     output: Path = typer.Option(..., "--output", "-o", help="Destination PNG path."),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output file."),
+    include_shadow: bool = typer.Option(
+        True,
+        "--shadow/--no-shadow",
+        help="Include the shadow; excluding it makes the frame mapping exact.",
+    ),
+    max_width: int | None = typer.Option(
+        None, "--max-width", min=1, max=7680, help="Downscale the PNG to this width."
+    ),
     expected_app_id: str | None = typer.Option(
         None, "--expect-app-id", help="Fail if the current window app ID differs."
     ),
@@ -780,6 +788,8 @@ def screenshot_window(
                 overwrite=overwrite,
                 expected_app_id=expected_app_id,
                 expected_pid=expected_pid,
+                include_shadow=include_shadow,
+                max_width=max_width,
             ),
             [],
         ),

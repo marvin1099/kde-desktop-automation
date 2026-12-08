@@ -742,7 +742,7 @@ def test_live_screenshot_reports_target_and_common_pixel_coordinate_space(
     monkeypatch.setattr(
         user_desktop,
         "capture_fullscreen",
-        lambda output, *, env, overwrite: {
+        lambda output, *, env, overwrite, max_width=None: {
             "path": str(output),
             "width": 1920,
             "height": 1080,
@@ -764,7 +764,7 @@ def test_live_area_screenshot_uses_requested_logical_desktop_rectangle(
     backend, _commands = _backend(tmp_path, monkeypatch)
     calls = []
 
-    def capture_area(output, *, x, y, width, height, env, overwrite):
+    def capture_area(output, *, x, y, width, height, env, overwrite, max_width=None):
         calls.append((output, x, y, width, height, env, overwrite))
         return {
             "path": str(output),
@@ -1038,7 +1038,7 @@ def test_live_selected_window_screenshot_uses_requested_window_uuid(
     monkeypatch.setattr(
         user_desktop,
         "capture_window",
-        lambda output, *, window_id, env, overwrite: {
+        lambda output, *, window_id, env, overwrite, include_shadow=True, max_width=None: {
             "path": str(output),
             "width": 520,
             "height": 360,

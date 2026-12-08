@@ -683,8 +683,16 @@ class UserDesktopBackend:
         """Read the actual pointer location in the live desktop without moving it."""
         return read_pointer_position(env=self.environ)
 
-    def screenshot(self, output: Path, *, overwrite: bool = False) -> dict[str, Any]:
-        capture = capture_fullscreen(output, env=self.environ, overwrite=overwrite)
+    def screenshot(
+        self,
+        output: Path,
+        *,
+        overwrite: bool = False,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
+        capture = capture_fullscreen(
+            output, env=self.environ, overwrite=overwrite, max_width=max_width
+        )
         return capture | {
             "target": {"kind": "user-desktop"},
             "coordinate_space": "screenshot-pixels",
@@ -702,6 +710,7 @@ class UserDesktopBackend:
         width: int,
         height: int,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         capture = capture_area(
             output,
@@ -711,6 +720,7 @@ class UserDesktopBackend:
             height=height,
             env=self.environ,
             overwrite=overwrite,
+            max_width=max_width,
         )
         return capture | {
             "target": {"kind": "user-desktop"},
@@ -724,18 +734,24 @@ class UserDesktopBackend:
         output: Path,
         *,
         overwrite: bool = False,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
         capture = capture_window(
             output,
             window_id=window_id,
             env=self.environ,
             overwrite=overwrite,
+            include_shadow=include_shadow,
+            max_width=max_width,
         )
         return capture | {
             "target": {"kind": "user-desktop", "window_id": window_id},
             "coordinate_space": "screenshot-pixels",
             "note": (
-                "KWin Screenshot2 captures the selected window directly, including decorations."
+                "KWin Screenshot2 captures the selected window directly, including "
+                "decorations; shadow is excluded only when requested so the frame maps "
+                "exactly."
             ),
         }
 

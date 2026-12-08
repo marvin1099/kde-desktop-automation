@@ -53,6 +53,7 @@ def capture_fullscreen(
     env: Mapping[str, str],
     overwrite: bool = False,
     expected_size: tuple[int, int] | None = None,
+    max_width: int | None = None,
 ) -> dict[str, Any]:
     return _capture_screenshot(
         output,
@@ -60,6 +61,7 @@ def capture_fullscreen(
         overwrite=overwrite,
         expected_size=expected_size,
         mode="workspace",
+        max_width=max_width,
     )
 
 
@@ -69,6 +71,8 @@ def capture_window(
     window_id: str,
     env: Mapping[str, str],
     overwrite: bool = False,
+    include_shadow: bool = True,
+    max_width: int | None = None,
 ) -> dict[str, Any]:
     """Capture one exact KWin window through the authorized Screenshot2 helper."""
     return _capture_screenshot(
@@ -78,6 +82,8 @@ def capture_window(
         expected_size=None,
         mode="window",
         window_id=window_id,
+        include_shadow=include_shadow,
+        max_width=max_width,
     )
 
 
@@ -90,6 +96,7 @@ def capture_area(
     height: int,
     env: Mapping[str, str],
     overwrite: bool = False,
+    max_width: int | None = None,
 ) -> dict[str, Any]:
     """Capture one logical-desktop rectangle through the authorized Screenshot2 helper."""
     return _capture_screenshot(
@@ -99,6 +106,7 @@ def capture_area(
         expected_size=None,
         mode="area",
         area=(x, y, width, height),
+        max_width=max_width,
     )
 
 
@@ -111,6 +119,8 @@ def _capture_screenshot(
     mode: Literal["workspace", "window", "area"],
     window_id: str | None = None,
     area: tuple[int, int, int, int] | None = None,
+    include_shadow: bool = True,
+    max_width: int | None = None,
 ) -> dict[str, Any]:
     helper_status = screenshot_helper_status(env)
     if helper_status["available"] is not True:
@@ -150,6 +160,14 @@ def _capture_screenshot(
             "invalid_screenshot_area",
             "Screenshot area must have integer coordinates and positive bounded dimensions.",
             details={"area": area},
+        )
+    if max_width is not None and (
+        isinstance(max_width, bool) or not isinstance(max_width, int) or not 1 <= max_width <= 7680
+    ):
+        raise InteractionError(
+            "invalid_max_width",
+            "Screenshot max_width must be an integer from 1 through 7680.",
+            details={"max_width": max_width},
         )
 
     destination = output.expanduser().absolute()
@@ -207,6 +225,10 @@ def _capture_screenshot(
         command = [helper, operation]
         if window_id is not None:
             command.extend(("--window-id", window_id))
+        if mode == "window" and not include_shadow:
+            command.append("--no-shadow")
+        if max_width is not None:
+            command.extend(("--max-width", str(max_width)))
         if area is not None:
             area_x, area_y, area_width, area_height = area
             command.extend(
@@ -288,6 +310,9 @@ def _capture_screenshot(
         "capture_sequence": _next_capture_sequence(),
         "content_sha256": hashlib.sha256(content).hexdigest(),
     }
+    for metadata_key in ("original_width", "original_height", "max_width", "include_shadow"):
+        if metadata_key in metadata:
+            capture[metadata_key] = metadata[metadata_key]
     capture["capture_mode"] = mode
     if window_id is not None:
         capture["window_id"] = window_id
@@ -297,6 +322,16 @@ def _capture_screenshot(
             "y": area[1],
             "width": area[2],
             "height": area[3],
+        }
+    if mode == "window" and not include_shadow:
+        capture["frame_mapping"] = {
+            "status": "window_frame",
+            "pixels_per_logical_pixel": metadata["scale"],
+            "note": (
+                "Decorations included, shadow excluded: the image covers the KWin frame "
+                "exactly, so screenshot pixels map to window-local logical pixels with this "
+                "ratio."
+            ),
         }
     return capture
 
@@ -346,11 +381,36 @@ def _parse_helper_metadata(
             "screenshot_metadata_invalid",
             "KWin Screenshot2 returned an invalid window identity.",
         )
-    return {"width": width, "height": height, "scale": float(scale)} | (
-        {"window_id": metadata["window_id"]}
-        if mode == "window" and metadata.get("window_id") is not None
-        else {}
-    )
+    extra: dict[str, Any] = {}
+    if metadata.get("original_width") is not None or metadata.get("original_height") is not None:
+        original_width = metadata.get("original_width")
+        original_height = metadata.get("original_height")
+        if type(original_width) is not int or type(original_height) is not int:
+            raise InteractionError(
+                "screenshot_metadata_invalid",
+                "KWin Screenshot2 returned invalid original dimensions for a downscaled capture.",
+            )
+        if original_width < width or original_height < height:
+            raise InteractionError(
+                "screenshot_metadata_invalid",
+                "The downscaled capture reports original dimensions smaller than the image.",
+                details={
+                    "original": {"width": original_width, "height": original_height},
+                    "effective": {"width": width, "height": height},
+                },
+            )
+        extra["original_width"] = original_width
+        extra["original_height"] = original_height
+    if metadata.get("max_width") is not None:
+        if type(metadata["max_width"]) is not int:
+            raise InteractionError(
+                "screenshot_metadata_invalid",
+                "KWin Screenshot2 returned an invalid max_width.",
+            )
+        extra["max_width"] = metadata["max_width"]
+    if metadata.get("include_shadow") is False:
+        extra["include_shadow"] = False
+    return {"width": width, "height": height, "scale": float(scale)} | extra
 
 
 def _install_screenshot(temporary: Path, destination: Path, *, overwrite: bool) -> None:

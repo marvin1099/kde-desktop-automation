@@ -258,8 +258,12 @@ class FakeUserDesktop:
         output: Path,
         *,
         overwrite: bool = False,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
-        self.calls.append(("screenshot_window", window_id, str(output), overwrite))
+        self.calls.append(
+            ("screenshot_window", window_id, str(output), overwrite, include_shadow, max_width)
+        )
         return {
             "target": {"kind": "user-desktop", "window_id": window_id},
             "path": str(output),
@@ -276,8 +280,11 @@ class FakeUserDesktop:
         width: int,
         height: int,
         overwrite: bool = False,
+        max_width: int | None = None,
     ) -> dict[str, Any]:
-        self.calls.append(("screenshot_area", str(output), x, y, width, height, overwrite))
+        self.calls.append(
+            ("screenshot_area", str(output), x, y, width, height, overwrite, max_width)
+        )
         if self.screenshot_payloads:
             output.write_bytes(self.screenshot_payloads.pop(0))
         else:
@@ -469,7 +476,7 @@ def test_region_observe_captures_only_the_region_and_localizes_pointer(tmp_path)
         "coordinate_space": "region-local-logical-pixels",
     }
     assert observed["windows"][0]["desktop_geometry"]["x"] == 20
-    assert ("screenshot_area", str(tmp_path / "region.png"), 10, 20, 100, 80, False) in (
+    assert ("screenshot_area", str(tmp_path / "region.png"), 10, 20, 100, 80, False, None) in (
         backend.calls
     )
     assert (tmp_path / "region.png").read_bytes() == b"cropped"

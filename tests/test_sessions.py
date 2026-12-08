@@ -78,6 +78,7 @@ class FakeBackend:
         output: Path,
         *,
         overwrite: bool,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         return {"path": str(output), "width": session.width, "height": session.height}
 
@@ -91,6 +92,7 @@ class FakeBackend:
         width: int,
         height: int,
         overwrite: bool,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         return {
             "path": str(output),
@@ -105,6 +107,8 @@ class FakeBackend:
         output: Path,
         *,
         overwrite: bool,
+        include_shadow: bool = True,
+        max_width: int | None = None,
     ) -> dict[str, object]:
         return {
             "path": str(output),

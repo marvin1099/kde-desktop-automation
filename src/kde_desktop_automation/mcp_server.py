@@ -309,7 +309,9 @@ def _settle_image(operations: DesktopOperations, data: dict[str, Any]) -> bytes 
         return None
     with tempfile.TemporaryDirectory(prefix="kde-desktop-settle-") as temporary_dir:
         screenshot_path = Path(temporary_dir) / "settle.png"
-        settle["screenshot"] = operations.screenshot(screenshot_path) | {"image_embedded": True}
+        settle["screenshot"] = operations.screenshot(screenshot_path, max_width=1024) | {
+            "image_embedded": True
+        }
         image_bytes = screenshot_path.read_bytes()
     settle["screenshot"] = settle["screenshot"] | {"path": None}
     return image_bytes
@@ -1122,6 +1124,7 @@ def create_mcp_server(
         region_id: RegionId,
         output: Annotated[str | None, Field(min_length=1, max_length=4096)] = None,
         overwrite: bool = False,
+        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Observe one region and deliver its cropped screenshot as image content."""
         try:
@@ -1137,6 +1140,7 @@ def create_mcp_server(
                     data = operations.region_observe(
                         region_id,
                         screenshot_output=screenshot_path,
+                        max_width=max_width,
                     )
                     image_bytes = screenshot_path.read_bytes()
                 screenshot = data.get("screenshot")
@@ -1148,6 +1152,7 @@ def create_mcp_server(
                     region_id,
                     screenshot_output=screenshot_path,
                     overwrite=overwrite,
+                    max_width=max_width,
                 )
                 image_bytes = screenshot_path.read_bytes()
                 screenshot = data.get("screenshot")
@@ -1609,7 +1614,10 @@ def create_mcp_server(
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
     )
-    def desktop_observe(session: TargetSession) -> CallToolResult:
+    def desktop_observe(
+        session: TargetSession,
+        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
+    ) -> CallToolResult:
         """Deliver one visual and structured observation for an iterative agent loop."""
         try:
             operations = desktop_operations(session)
@@ -1625,7 +1633,10 @@ def create_mcp_server(
                 return _success(data)
             with tempfile.TemporaryDirectory(prefix="kde-desktop-observe-") as temporary_dir:
                 screenshot_path = Path(temporary_dir) / "screenshot.png"
-                data = operations.observe(screenshot_output=screenshot_path)
+                data = operations.observe(
+                    screenshot_output=screenshot_path,
+                    max_width=max_width,
+                )
                 image_bytes = screenshot_path.read_bytes()
             data["screenshot"] = data["screenshot"] | {"path": None, "image_embedded": True}
             envelope = {"schema_version": "1", "ok": True, "data": data}
@@ -1653,7 +1664,11 @@ def create_mcp_server(
 
     @server.tool(
         name="kde_screenshot",
-        description="Capture the selected desktop and return the PNG as an MCP image result.",
+        description=(
+            "Capture the selected desktop and return the PNG as an MCP image result. "
+            "Embedded captures are downscaled to max_width (default 1024) to keep context "
+            "small; pass a larger value or an output path for full resolution."
+        ),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
     )
@@ -1661,13 +1676,16 @@ def create_mcp_server(
         session: TargetSession,
         output: str | None = None,
         overwrite: bool = False,
+        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Capture a screenshot and return image pixels, optionally saving to output."""
         try:
             if output is None:
                 with tempfile.TemporaryDirectory(prefix="kde-desktop-mcp-") as temporary_dir:
                     screenshot_path = Path(temporary_dir) / "screenshot.png"
-                    data = desktop_operations(session).screenshot(screenshot_path)
+                    data = desktop_operations(session).screenshot(
+                        screenshot_path, max_width=max_width
+                    )
                     image_bytes = screenshot_path.read_bytes()
                 data = data | {"path": None, "image_embedded": True}
             else:
@@ -1675,6 +1693,7 @@ def create_mcp_server(
                 data = desktop_operations(session).screenshot(
                     screenshot_path,
                     overwrite=overwrite,
+                    max_width=max_width,
                 )
                 image_bytes = screenshot_path.read_bytes()
                 data = data | {"image_embedded": True}
@@ -1705,7 +1724,11 @@ def create_mcp_server(
         name="kde_screenshot_window",
         description=(
             "Capture one selected window UUID directly through KWin Screenshot2 without "
-            "activating it. Requires the authorized native helper. Returns the PNG as an MCP image."
+            "activating it. Requires the authorized native helper. Returns the PNG as an MCP "
+            "image; embedded captures are downscaled to max_width (default 1024). Shadow is "
+            "excluded by default so the image covers the frame exactly and "
+            "frame_mapping gives the exact pixel-to-logical ratio; set include_shadow true "
+            "to include it."
         ),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
@@ -1717,6 +1740,8 @@ def create_mcp_server(
         overwrite: bool = False,
         expected_app_id: ExpectedAppId | None = None,
         expected_pid: ExpectedPid | None = None,
+        include_shadow: bool = False,
+        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Capture a selected window as image content, optionally saving its PNG."""
         try:
@@ -1731,6 +1756,8 @@ def create_mcp_server(
                         screenshot_path,
                         expected_app_id=expected_app_id,
                         expected_pid=expected_pid,
+                        include_shadow=include_shadow,
+                        max_width=max_width,
                     )
                     image_bytes = screenshot_path.read_bytes()
                 data = data | {"path": None, "image_embedded": True}
@@ -1742,6 +1769,8 @@ def create_mcp_server(
                     overwrite=overwrite,
                     expected_app_id=expected_app_id,
                     expected_pid=expected_pid,
+                    include_shadow=include_shadow,
+                    max_width=max_width,
                 )
                 image_bytes = screenshot_path.read_bytes()
                 data = data | {"image_embedded": True}
