@@ -121,19 +121,78 @@ with bounded dimensions, verified effective geometry, tracked ownership
 (removal only for outputs this tool created), and no Sunshine/streaming/phone
 integration. Independent of the consistency phases; schedule it separately.
 
+## Phase 7 — Region targets: detection-first addressing (planned)
+
+Goal: give agents click targets inside a region without accessibility trees —
+text labels, uniform boxes, and a positional fallback — while never treating a
+detected candidate as automatically actionable.
+
+### Design decision: detection first, grid demoted
+
+A uniform grid misaligns with variable-size UI (30×30 cells over 16 px menu
+rows put cell centers between rows), so detection-derived targets are primary
+and the grid is a convenience plus fallback, not the substrate:
+
+1. **`region ocr REGION_ID [--lang]` — primary target generator (first).**
+   Runs `tesseract <png> stdout tsv` over a fresh downscaled region capture
+   (PNG read directly by tesseract; no new Python dependencies) and returns
+   text tokens: `{text, confidence, box, center_region_local, center_desktop}`.
+   OCR line boxes are naturally row-aligned, which makes them correct targets
+   for menus, lists, and dialogs without any grid. Each token also reports the
+   region capture's freshness metadata. Explicitly advisory: text is not a
+   control; agents click by the returned coordinates and verify with
+   `settle_seconds` / `kde_region_wait`. Capability-gated on tesseract, like
+   `playerctl`. Stays out of `observe`; explicit tool only.
+2. **`region grid REGION_ID --cell WxH` / `--cols/--rows` — uniform-UI
+   convenience and fallback (second).** The agent chooses the pitch from what
+   it sees (for example OCR line heights), so cells align where the UI is
+   actually uniform — toolbars, tiled panels. `kde_region_click` gains
+   `--cell "row,col"` (mutually exclusive with x/y) computing the center;
+   cell clicks assume uniform elements at that pitch and must be verified.
+   Documented as fallback for areas detection missed.
+3. **`region boxes REGION_ID` — advisory uniform-rectangle candidates
+   (deferred).** Connected uniform-color rectangles from the capture (pure
+   Python scan at downscaled resolution, or in the native helper), named by
+   position with centers. Only added if OCR + grids leave real gaps; false
+   positives (text fields, rows, panels) must be expected and labeled.
+
+### Gotchas encoded in the design
+
+- **Alignment:** cell pitch must match the UI; detection-derived targets are
+  preferred over cell centers whenever they exist.
+- **Positional names are positional, not semantic:** layout changes re-label
+  boxes; mitigate with window-anchored regions (stable coordinates), settle
+  verification after clicks, and re-OCR when uncertain.
+- **Games with stylized/bitmap fonts OCR poorly** (OpenRCT2 UI text is weak);
+  OCR shines on normal toolkit text — menus, rows, dialogs, forms. Icon-only
+  buttons rely on grid/box addressing.
+- **Rendered cursors and hover effects** can alter captures; freshness
+  metadata distinguishes frames.
+
+### Surfaces and sequencing
+
+Shared operations first (`region_ocr`, `region_grid`, cell-addressed
+`region_click_at`), then CLI routes (`region ocr`, `region grid`, `--cell` on
+`region click`) and MCP tools (`kde_region_ocr`, `kde_region_grid`,
+`--cell` on `kde_region_click`) per the catalog discipline. Order: OCR, then
+grid + cell click, then (conditionally) boxes. Docs follow the established
+pattern: detection is advisory, verification is mandatory, grid is fallback.
+
 ## Explicitly excluded
 
-- Accessibility element refs and OCR-derived controls: exploration only, per
-  the roadmap's provider requirements.
+- Accessibility element refs and OCR-derived controls *as actionable elements*:
+  OCR output is advisory coordinates only; semantic element tools remain an
+  exploration item per the roadmap's provider requirements.
+- Icon recognition / template matching (knowing *which* icon is which).
 - Pid-anchored and multi-window-spanning regions (Phase 1 deferrals).
 - X11, persistent attach, KRDP exclusive-mode research, and the conceptual
   `--target REF` CLI redesign.
 
 ## Sequencing
 
-Phase 4 and Phase 1 first (highest consistency value per risk), Phase 2 next
-(settle, then the region wait), Phase 3 is small and can interleave, Phase 5
-is a small standalone win, Phase 6 is a separate project. Each item follows
+Phases 1–5 are implemented. Phase 7 (region targets) follows the order above:
+OCR first, grid + cell click second, boxes conditionally. Phase 6 is a separate
+project. Each item follows
 the contract discipline: define target semantics, preconditions, selector
 freshness, output fields, bounds, and post-action verification before adding
 CLI and MCP surfaces, implemented once in the shared operation layer.
