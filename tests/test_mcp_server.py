@@ -120,13 +120,6 @@ class FakeOperations:
             "keyboard": {"delivery_verifiable": False},
         }
 
-    def input_move(self, x: int, y: int) -> dict[str, Any]:
-        return {
-            "target": {"kind": self.session},
-            "point": [x, y],
-            "note": "Pointer motion only; button state is unchanged.",
-        }
-
     def input_key_down(self, chord: str, *, hold_seconds: int = 300) -> dict[str, Any]:
         return {
             "target": {"kind": self.session},
@@ -154,12 +147,20 @@ class FakeOperations:
             "planned_hold_seconds": hold_seconds,
         }
 
-    def input_button_up(self, *, button: str = "left") -> dict[str, Any]:
-        return {
+    def input_button_up(
+        self,
+        *,
+        button: str = "left",
+        settle_seconds: int = 0,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "target": {"kind": self.session},
             "button": button,
             "button_state": "released",
         }
+        if settle_seconds:
+            data["settle"] = {"settle_seconds": settle_seconds}
+        return data
 
     def capabilities(self) -> dict[str, Any]:
         return {"capabilities": {"screenshot.capture": self.screenshot_available}}
@@ -180,8 +181,23 @@ class FakeOperations:
             },
         }
 
-    def input_click_at(self, x: int, y: int, *, button: str = "left") -> dict[str, Any]:
-        return {"target": {"kind": self.session}, "point": [x, y], "button": button}
+    def input_click_at(
+        self, x: int, y: int, *, button: str = "left", settle_seconds: int = 0
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {"target": {"kind": self.session}, "point": [x, y], "button": button}
+        if settle_seconds:
+            data["settle"] = {"settle_seconds": settle_seconds}
+        return data
+
+    def input_move(self, x: int, y: int, *, settle_seconds: int = 0) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "target": {"kind": self.session},
+            "point": [x, y],
+            "note": "Pointer motion only; button state is unchanged.",
+        }
+        if settle_seconds:
+            data["settle"] = {"settle_seconds": settle_seconds}
+        return data
 
     def input_drag(
         self,
@@ -195,8 +211,9 @@ class FakeOperations:
         duration_ms: int = 750,
         hold_ms: int = 100,
         end_pause_ms: int = 250,
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "target": {"kind": self.session},
             "path": [start_x, start_y, end_x, end_y],
             "button": button,
@@ -205,6 +222,9 @@ class FakeOperations:
             "hold_ms": hold_ms,
             "end_pause_ms": end_pause_ms,
         }
+        if settle_seconds:
+            data["settle"] = {"settle_seconds": settle_seconds}
+        return data
 
     def region_create(
         self,
@@ -287,13 +307,17 @@ class FakeOperations:
         y: int,
         *,
         button: str = "left",
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "target": {"kind": self.session},
             "region_id": region_id,
             "point": [x, y],
             "button": button,
         }
+        if settle_seconds:
+            data["settle"] = {"settle_seconds": settle_seconds}
+        return data
 
     def region_drag(
         self,
@@ -308,8 +332,9 @@ class FakeOperations:
         duration_ms: int = 750,
         hold_ms: int = 100,
         end_pause_ms: int = 250,
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "target": {"kind": self.session},
             "region_id": region_id,
             "path": [start_x, start_y, end_x, end_y],
@@ -318,6 +343,19 @@ class FakeOperations:
             "duration_ms": duration_ms,
             "hold_ms": hold_ms,
             "end_pause_ms": end_pause_ms,
+        }
+        if settle_seconds:
+            data["settle"] = {"settle_seconds": settle_seconds}
+        return data
+
+    def region_wait(self, region_id: str, *, timeout: float = 10.0) -> dict[str, Any]:
+        return {
+            "region_id": region_id,
+            "changed": True,
+            "initial_sha256": "a" * 64,
+            "changed_sha256": "b" * 64,
+            "timeout_seconds": timeout,
+            "waited_seconds": 0.25,
         }
 
     def media_players(self) -> dict[str, Any]:
@@ -533,6 +571,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_region_observe",
         "kde_region_click",
         "kde_region_drag",
+        "kde_region_wait",
         "kde_media_list",
         "kde_media_inspect",
         "kde_media_control",
@@ -597,6 +636,7 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_region_observe",
         "kde_region_click",
         "kde_region_drag",
+        "kde_region_wait",
         "kde_media_list",
         "kde_media_inspect",
         "kde_media_control",
@@ -973,6 +1013,36 @@ def test_mcp_input_move_and_holds_use_explicit_session_and_split_phases() -> Non
         hold_schema = tool.inputSchema["properties"]["hold_seconds"]
         assert hold_schema["default"] == 300, name
         assert hold_schema["maximum"] == 86_400, name
+
+
+def test_mcp_settle_evidence_and_region_wait_use_explicit_session() -> None:
+    server = _server()
+    session_id = "agent-123456789abc"
+
+    async def invoke_all() -> list[CallToolResult]:
+        return [
+            await server.call_tool(
+                "kde_input_click_at",
+                {"session": session_id, "x": 10, "y": 20, "settle_seconds": 1},
+            ),
+            await server.call_tool(
+                "kde_region_wait",
+                {"session": session_id, "region_id": "region-0123456789ab", "timeout": 5.0},
+            ),
+        ]
+
+    results = asyncio.run(invoke_all())
+
+    assert all(isinstance(result, CallToolResult) and result.isError is False for result in results)
+    click_data = results[0].structuredContent["data"]
+    assert click_data["settle"]["settle_seconds"] == 1
+    assert click_data["settle"]["screenshot"]["image_embedded"] is True
+    assert click_data["settle"]["screenshot"]["path"] is None
+    assert any(isinstance(block, ImageContent) for block in results[0].content)
+    assert FakeOperations.selected_sessions == [session_id, session_id]
+    wait_data = results[1].structuredContent["data"]
+    assert wait_data["changed"] is True
+    assert wait_data["timeout_seconds"] == 5.0
 
 
 def test_mcp_media_control_requires_and_uses_explicit_session() -> None:

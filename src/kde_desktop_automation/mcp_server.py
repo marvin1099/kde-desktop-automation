@@ -104,7 +104,10 @@ held (press on a button, choose a menu item, release over the item), use
 `kde_input_move` between down and up — motion events do not change button
 state. Never call `kde_input_drag` while a button is already held: drag presses
 the button again. Verify held-state effects with a screenshot taken between
-down and up, since release position often determines the outcome.
+down and up, since release position often determines the outcome. Prefer
+`settle_seconds` on pointer actions so verification arrives with the action
+instead of a separate call, and use `kde_region_wait` to confirm a region's
+content actually changed.
 Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 `content_sha256` so stale or repeated frames are detectable, and rendered
 cursors inside nested viewers can desync from the real pointer reported by
@@ -276,6 +279,40 @@ def _invoke(action: Callable[[], dict[str, Any]]) -> CallToolResult:
 async def _invoke_in_worker(action: Callable[[], dict[str, Any]]) -> CallToolResult:
     """Run blocking bounded waits off the MCP event loop."""
     return await asyncio.to_thread(_invoke, action)
+
+
+async def _invoke_with_image(
+    action: Callable[[], tuple[dict[str, Any], bytes | None]],
+) -> CallToolResult:
+    """Run an action off the event loop, attaching optional image content."""
+    try:
+        data, image = await asyncio.to_thread(action)
+    except InteractionError as exc:
+        return _failure(exc)
+    envelope = {"schema_version": "1", "ok": True, "data": data}
+    content: list[Any] = [TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False))]
+    if image is not None:
+        content.append(
+            ImageContent(
+                type="image",
+                data=base64.b64encode(image).decode("ascii"),
+                mimeType="image/png",
+            )
+        )
+    return CallToolResult(content=content, structuredContent=envelope)
+
+
+def _settle_image(operations: DesktopOperations, data: dict[str, Any]) -> bytes | None:
+    """Capture one desktop screenshot for a settle block and return its PNG bytes."""
+    settle = data.get("settle")
+    if not isinstance(settle, dict):
+        return None
+    with tempfile.TemporaryDirectory(prefix="kde-desktop-settle-") as temporary_dir:
+        screenshot_path = Path(temporary_dir) / "settle.png"
+        settle["screenshot"] = operations.screenshot(screenshot_path) | {"image_embedded": True}
+        image_bytes = screenshot_path.read_bytes()
+    settle["screenshot"] = settle["screenshot"] | {"path": None}
+    return image_bytes
 
 
 def _window_precondition_kwargs(
@@ -728,19 +765,28 @@ def create_mcp_server(
         name="kde_input_click_at",
         description=(
             "Click a global logical-desktop pixel coordinate, not a window-relative point. "
-            "The point must lie on a listed display; this may move the pointer or change focus."
+            "The point must lie on a listed display; this may move the pointer or change focus. "
+            "settle_seconds optionally waits afterwards and attaches verification evidence "
+            "(active window, pointer, window list, screenshot)."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
     )
-    def input_click_at(
+    async def input_click_at(
         session: TargetSession,
         x: LogicalCoordinate,
         y: LogicalCoordinate,
         button: Literal["left", "middle", "right"] = "left",
+        settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
     ) -> CallToolResult:
         """Click global logical desktop pixels, including negative multi-monitor origins."""
-        return _invoke(lambda: desktop_operations(session).input_click_at(x, y, button=button))
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
+            operations = desktop_operations(session)
+            data = operations.input_click_at(x, y, button=button, settle_seconds=settle_seconds)
+            return data, _settle_image(operations, data)
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_input_drag",
@@ -750,12 +796,12 @@ def create_mcp_server(
             "Duration and start/end pauses are bounded to make real UI drag-and-drop gestures "
             "deliverable without changing their global-coordinate semantics. "
             "This can move the pointer or change the active window and is not bound to a "
-            "particular window."
+            "particular window. settle_seconds optionally attaches verification evidence."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
     )
-    def input_drag(
+    async def input_drag(
         session: TargetSession,
         start_x: LogicalCoordinate,
         start_y: LogicalCoordinate,
@@ -772,10 +818,13 @@ def create_mcp_server(
         end_pause_ms: Annotated[
             int, Field(strict=True, ge=0, le=MAX_DRAG_PAUSE_MS)
         ] = DEFAULT_DRAG_END_PAUSE_MS,
+        settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
     ) -> CallToolResult:
         """Submit a bounded global pointer drag in logical desktop coordinates."""
-        return _invoke(
-            lambda: desktop_operations(session).input_drag(
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
+            operations = desktop_operations(session)
+            data = operations.input_drag(
                 start_x,
                 start_y,
                 end_x,
@@ -785,8 +834,11 @@ def create_mcp_server(
                 duration_ms=duration_ms,
                 hold_ms=hold_ms,
                 end_pause_ms=end_pause_ms,
+                settle_seconds=settle_seconds,
             )
-        )
+            return data, _settle_image(operations, data)
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_input_key_down",
@@ -856,35 +908,49 @@ def create_mcp_server(
         name="kde_input_button_up",
         description=(
             "Release a pointer button previously held with kde_input_button_down, without "
-            "moving the pointer."
+            "moving the pointer. settle_seconds optionally attaches verification evidence."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
     )
-    def input_button_up(
+    async def input_button_up(
         session: TargetSession,
         button: Literal["left", "middle", "right"] = "left",
+        settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
     ) -> CallToolResult:
         """Submit the button release event only."""
-        return _invoke(lambda: desktop_operations(session).input_button_up(button=button))
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
+            operations = desktop_operations(session)
+            data = operations.input_button_up(button=button, settle_seconds=settle_seconds)
+            return data, _settle_image(operations, data)
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_input_move",
         description=(
             "Move the pointer to a global logical-desktop pixel without pressing or releasing "
             "any button; button state is unchanged, so this composes with kde_input_button_down "
-            "and kde_input_button_up."
+            "and kde_input_button_up. settle_seconds optionally attaches verification evidence."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
     )
-    def input_move(
+    async def input_move(
         session: TargetSession,
         x: LogicalCoordinate,
         y: LogicalCoordinate,
+        settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
     ) -> CallToolResult:
         """Submit absolute pointer motion only."""
-        return _invoke(lambda: desktop_operations(session).input_move(x, y))
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
+            operations = desktop_operations(session)
+            data = operations.input_move(x, y, settle_seconds=settle_seconds)
+            return data, _settle_image(operations, data)
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_input_health_check",
@@ -1114,38 +1180,46 @@ def create_mcp_server(
         name="kde_region_click",
         description=(
             "Click a region-local logical-pixel coordinate. Coordinates outside the selected "
-            "region are rejected; live clicks may move the pointer or change focus."
+            "region are rejected; live clicks may move the pointer or change focus. "
+            "settle_seconds optionally waits afterwards and attaches verification evidence."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
     )
-    def region_click(
+    async def region_click(
         session: TargetSession,
         region_id: RegionId,
         x: LogicalCoordinate,
         y: LogicalCoordinate,
         button: Literal["left", "middle", "right"] = "left",
+        settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
     ) -> CallToolResult:
         """Click using region-local pixels after checking the saved region bounds."""
-        return _invoke(
-            lambda: desktop_operations(session).region_click_at(
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
+            operations = desktop_operations(session)
+            data = operations.region_click_at(
                 region_id,
                 x,
                 y,
                 button=button,
+                settle_seconds=settle_seconds,
             )
-        )
+            return data, _settle_image(operations, data)
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_region_drag",
         description=(
             "Drag between region-local logical-pixel coordinates. Both endpoints must be inside "
-            f"the region; steps are limited to 1–{MAX_DRAG_STEPS}."
+            f"the region; steps are limited to 1–{MAX_DRAG_STEPS}. "
+            "settle_seconds optionally attaches verification evidence."
         ),
         annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True),
         structured_output=False,
     )
-    def region_drag(
+    async def region_drag(
         session: TargetSession,
         region_id: RegionId,
         start_x: LogicalCoordinate,
@@ -1163,10 +1237,13 @@ def create_mcp_server(
         end_pause_ms: Annotated[
             int, Field(strict=True, ge=0, le=MAX_DRAG_PAUSE_MS)
         ] = DEFAULT_DRAG_END_PAUSE_MS,
+        settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
     ) -> CallToolResult:
         """Drag using local coordinates while keeping the full straight path in the region."""
-        return _invoke(
-            lambda: desktop_operations(session).region_drag(
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
+            operations = desktop_operations(session)
+            data = operations.region_drag(
                 region_id,
                 start_x,
                 start_y,
@@ -1177,7 +1254,30 @@ def create_mcp_server(
                 duration_ms=duration_ms,
                 hold_ms=hold_ms,
                 end_pause_ms=end_pause_ms,
+                settle_seconds=settle_seconds,
             )
+            return data, _settle_image(operations, data)
+
+        return await _invoke_with_image(action)
+
+    @server.tool(
+        name="kde_region_wait",
+        description=(
+            "Wait until the region's captured content differs from its initial frame (bounded "
+            "poll of the region screenshot's content hash). Use after actions to confirm a "
+            "visible change; reports the initial and last hashes on timeout."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    async def region_wait(
+        session: TargetSession,
+        region_id: RegionId,
+        timeout: Annotated[float, Field(ge=0.1, le=60.0)] = 10.0,
+    ) -> CallToolResult:
+        """Poll the region capture until its content hash changes or the timeout expires."""
+        return await _invoke_in_worker(
+            lambda: desktop_operations(session).region_wait(region_id, timeout=timeout)
         )
 
     @server.tool(

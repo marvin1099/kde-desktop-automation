@@ -158,6 +158,7 @@ class FakeUserDesktop:
         self.window_identity = {"app_id": "org.kde.kate", "pid": 1234}
         self.pointer = {"x": 15, "y": 25}
         self.move_ignored = False
+        self.screenshot_payloads: list[bytes] | None = None
         self.window_records: dict[str, dict[str, Any]] = {}
         self.missing_windows: set[str] = set()
         self.display_geometry = {
@@ -277,7 +278,10 @@ class FakeUserDesktop:
         overwrite: bool = False,
     ) -> dict[str, Any]:
         self.calls.append(("screenshot_area", str(output), x, y, width, height, overwrite))
-        output.write_bytes(b"cropped")
+        if self.screenshot_payloads:
+            output.write_bytes(self.screenshot_payloads.pop(0))
+        else:
+            output.write_bytes(b"cropped")
         return {
             "target": {"kind": "user-desktop"},
             "path": str(output),
@@ -1048,6 +1052,48 @@ def test_window_active_queries_the_active_window_without_input() -> None:
 
     assert private_result["window"]["active"] is True
     assert ("active_window", manager.default) in manager.calls
+
+
+def test_settle_evidence_and_bounds_and_region_wait(tmp_path, monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("kde_desktop_automation.operations.time.sleep", sleeps.append)
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+
+    with pytest.raises(InteractionError) as error:
+        operations.input_click_at(10, 20, settle_seconds=6)
+    assert error.value.code == "invalid_settle_seconds"
+
+    result = operations.input_click_at(10, 20, settle_seconds=2)
+
+    assert sleeps == [2]
+    assert result["settle"]["settle_seconds"] == 2
+    assert result["settle"]["active_window"] is None
+    assert "pointer" in result["settle"]
+    assert "windows" in result["settle"]
+
+    # Region wait: content changes on the second capture.
+    backend.screenshot_payloads = [b"first", b"second"]
+    region = operations.region_create_window("w-anchor")
+    waited = operations.region_wait(region["region_id"], timeout=5.0)
+
+    assert waited["changed"] is True
+    assert waited["initial_sha256"] != waited["changed_sha256"]
+
+    # Constant content times out with the last hash reported.
+    waited_out = operations.region_wait(region["region_id"], timeout=0.3)
+
+    assert waited_out["changed"] is False
+    assert waited_out["last_sha256"] == waited_out["initial_sha256"]
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_wait(region["region_id"], timeout=90.0)
+    assert error.value.code == "invalid_timeout"
 
 
 def test_window_active_reports_none_when_no_window_is_active() -> None:

@@ -193,6 +193,15 @@ capture API. It filters structured windows to those intersecting the region and
 reports their visible intersection in region-local coordinates; the pointer is
 reported locally only when it is inside the region. Region `click` and `drag`
 take region-local logical pixels and reject coordinates outside the rectangle.
+`region wait REGION_ID --timeout` polls the region's capture until its content
+hash differs from the initial frame — a bounded "wait until this actually
+changed" predicate for menus and dialogs.
+
+Pointer actions accept `--settle-seconds` (MCP `settle_seconds`, 0–5, default
+0): the tool waits that long after submission and attaches a verification
+block — active window, pointer position, window list, and (in MCP) an embedded
+screenshot — so act and verify are one round trip. Use it instead of a separate
+observe call after clicks, drags, and releases.
 Prefer a region sized to what you intend to control: cover a single window,
 several windows, or the rectangle they span, and keep a region within one
 output — when windows span more than one output, use one region per output or

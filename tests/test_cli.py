@@ -228,7 +228,7 @@ def test_global_pointer_and_window_state_cli_use_explicit_selected_target(monkey
         def __init__(self, session, **_kwargs):
             self.session = session
 
-        def input_click_at(self, x, y, *, button="left"):
+        def input_click_at(self, x, y, *, button="left", settle_seconds=0):
             calls.append(("click-at", self.session, x, y, button))
             return {"target": {"kind": self.session}, "x": x, "y": y}
 
@@ -244,6 +244,7 @@ def test_global_pointer_and_window_state_cli_use_explicit_selected_target(monkey
             duration_ms=750,
             hold_ms=100,
             end_pause_ms=250,
+            settle_seconds=0,
         ):
             calls.append(
                 (
@@ -1027,7 +1028,7 @@ def test_region_cli_uses_explicit_target_and_region_local_coordinates(monkeypatc
             calls.append(("create", self.session, display_name, x, y, width, height))
             return {"region_id": "region-0123456789ab", "target": {"kind": self.session}}
 
-        def region_click_at(self, region_id, x, y, *, button="left"):
+        def region_click_at(self, region_id, x, y, *, button="left", settle_seconds=0):
             calls.append(("click", self.session, region_id, x, y, button))
             return {"region_id": region_id, "point": [x, y], "button": button}
 
@@ -1080,7 +1081,7 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
         def __init__(self, session, **_kwargs):
             self.session = session
 
-        def input_move(self, x, y):
+        def input_move(self, x, y, *, settle_seconds=0):
             calls.append(("move", self.session, x, y))
             return {"point": [x, y]}
 
@@ -1096,7 +1097,7 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
             calls.append(("button-down", self.session, x, y, button, hold_seconds))
             return {"button_state": "pressed"}
 
-        def input_button_up(self, *, button="left"):
+        def input_button_up(self, *, button="left", settle_seconds=0):
             calls.append(("button-up", self.session, button))
             return {"button_state": "released"}
 

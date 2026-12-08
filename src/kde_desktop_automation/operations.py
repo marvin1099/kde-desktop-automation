@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from typing import Any, cast
@@ -444,16 +446,51 @@ class DesktopOperations:
             self._private_session_id(), window_id, x, y, button=button
         )
 
+    def _settle_evidence(self, seconds: int) -> dict[str, Any]:
+        """Collect bounded post-action verification evidence for an input."""
+        time.sleep(seconds)
+        evidence: dict[str, Any] = {"settle_seconds": seconds}
+        try:
+            evidence["active_window"] = self.window_active().get("window")
+        except InteractionError as exc:
+            evidence["active_window_error"] = {"code": exc.code, "message": exc.message}
+        try:
+            evidence["pointer"] = self.pointer_position()
+        except InteractionError as exc:
+            evidence["pointer_error"] = {"code": exc.code, "message": exc.message}
+        try:
+            windows = self.window_list()["windows"]
+            evidence["windows"] = {
+                "count": len(windows),
+                "titles": [
+                    window.get("title")
+                    for window in windows
+                    if isinstance(window.get("title"), str)
+                ],
+            }
+        except InteractionError as exc:
+            evidence["windows_error"] = {"code": exc.code, "message": exc.message}
+        return evidence
+
+    def _maybe_settle(self, result: dict[str, Any], settle_seconds: int) -> dict[str, Any]:
+        if settle_seconds <= 0:
+            return result
+        return result | {"settle": self._settle_evidence(settle_seconds)}
+
     def input_click_at(
         self,
         x: int,
         y: int,
         *,
         button: str = "left",
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
+        _validate_settle_seconds(settle_seconds)
         if self._user_desktop is not None:
-            return self._user_desktop.click_at(x, y, button=button)
-        return self._private_manager().click(self._private_session_id(), x, y, button=button)
+            result = self._user_desktop.click_at(x, y, button=button)
+        else:
+            result = self._private_manager().click(self._private_session_id(), x, y, button=button)
+        return self._maybe_settle(result, settle_seconds)
 
     def input_drag(
         self,
@@ -467,9 +504,11 @@ class DesktopOperations:
         duration_ms: int = DEFAULT_DRAG_DURATION_MS,
         hold_ms: int = DEFAULT_DRAG_HOLD_MS,
         end_pause_ms: int = DEFAULT_DRAG_END_PAUSE_MS,
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
+        _validate_settle_seconds(settle_seconds)
         if self._user_desktop is not None:
-            return self._user_desktop.drag_at(
+            result = self._user_desktop.drag_at(
                 start_x,
                 start_y,
                 end_x,
@@ -480,18 +519,20 @@ class DesktopOperations:
                 hold_ms=hold_ms,
                 end_pause_ms=end_pause_ms,
             )
-        return self._private_manager().drag(
-            self._private_session_id(),
-            start_x,
-            start_y,
-            end_x,
-            end_y,
-            button=button,
-            steps=steps,
-            duration_ms=duration_ms,
-            hold_ms=hold_ms,
-            end_pause_ms=end_pause_ms,
-        )
+        else:
+            result = self._private_manager().drag(
+                self._private_session_id(),
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                button=button,
+                steps=steps,
+                duration_ms=duration_ms,
+                hold_ms=hold_ms,
+                end_pause_ms=end_pause_ms,
+            )
+        return self._maybe_settle(result, settle_seconds)
 
     def input_health_check(self) -> dict[str, Any]:
         """Move the pointer one pixel, read the position back, and report input paths."""
@@ -636,8 +677,14 @@ class DesktopOperations:
             ),
         }
 
-    def input_button_up(self, *, button: str = "left") -> dict[str, Any]:
+    def input_button_up(
+        self,
+        *,
+        button: str = "left",
+        settle_seconds: int = 0,
+    ) -> dict[str, Any]:
         """Release a held pointer button without moving the pointer."""
+        _validate_settle_seconds(settle_seconds)
         if self._user_desktop is not None:
             result = self._user_desktop.button_up(button=button)
         else:
@@ -645,18 +692,26 @@ class DesktopOperations:
         self._hold_watchdog.cancel(
             HoldRequest(target=self._target_id(), kind="button", identity=button.lower())
         )
-        return result
+        return self._maybe_settle(result, settle_seconds)
 
-    def input_move(self, x: int, y: int) -> dict[str, Any]:
+    def input_move(
+        self,
+        x: int,
+        y: int,
+        *,
+        settle_seconds: int = 0,
+    ) -> dict[str, Any]:
         """Move the pointer without changing button state; usable between down and up."""
+        _validate_settle_seconds(settle_seconds)
         if self._user_desktop is not None:
             result = self._user_desktop.move_pointer(x, y)
         else:
             result = self._private_manager().move_pointer(self._private_session_id(), x, y)
-        return result | {
+        result = result | {
             "note": "Pointer motion only; button state is unchanged. "
             "Usable between button-down and button-up."
         }
+        return self._maybe_settle(result, settle_seconds)
 
     def display_list(self) -> dict[str, Any]:
         if self._user_desktop is not None:
@@ -977,17 +1032,23 @@ class DesktopOperations:
         y: int,
         *,
         button: str = "left",
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
+        _validate_settle_seconds(settle_seconds)
         resolved = self._resolve_region(region_id)
         _validate_region_point(region_id, resolved["width"], resolved["height"], x, y)
         desktop_x = resolved["x"] + x
         desktop_y = resolved["y"] + y
         result = self.input_click_at(desktop_x, desktop_y, button=button)
-        return result | {
-            "region_id": region_id,
-            "region_local_point": {"x": x, "y": y},
-            "desktop_point": {"x": desktop_x, "y": desktop_y},
-        }
+        return self._maybe_settle(
+            result
+            | {
+                "region_id": region_id,
+                "region_local_point": {"x": x, "y": y},
+                "desktop_point": {"x": desktop_x, "y": desktop_y},
+            },
+            settle_seconds,
+        )
 
     def region_drag(
         self,
@@ -1002,7 +1063,9 @@ class DesktopOperations:
         duration_ms: int = DEFAULT_DRAG_DURATION_MS,
         hold_ms: int = DEFAULT_DRAG_HOLD_MS,
         end_pause_ms: int = DEFAULT_DRAG_END_PAUSE_MS,
+        settle_seconds: int = 0,
     ) -> dict[str, Any]:
+        _validate_settle_seconds(settle_seconds)
         resolved = self._resolve_region(region_id)
         _validate_region_point(region_id, resolved["width"], resolved["height"], start_x, start_y)
         _validate_region_point(region_id, resolved["width"], resolved["height"], end_x, end_y)
@@ -1019,17 +1082,66 @@ class DesktopOperations:
             hold_ms=hold_ms,
             end_pause_ms=end_pause_ms,
         )
-        return result | {
-            "region_id": region_id,
-            "region_local_path": {
-                "start": {"x": start_x, "y": start_y},
-                "end": {"x": end_x, "y": end_y},
+        return self._maybe_settle(
+            result
+            | {
+                "region_id": region_id,
+                "region_local_path": {
+                    "start": {"x": start_x, "y": start_y},
+                    "end": {"x": end_x, "y": end_y},
+                },
+                "desktop_path": {
+                    "start": {"x": origin_x + start_x, "y": origin_y + start_y},
+                    "end": {"x": origin_x + end_x, "y": origin_y + end_y},
+                },
             },
-            "desktop_path": {
-                "start": {"x": origin_x + start_x, "y": origin_y + start_y},
-                "end": {"x": origin_x + end_x, "y": origin_y + end_y},
-            },
-        }
+            settle_seconds,
+        )
+
+    def region_wait(
+        self,
+        region_id: str,
+        *,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        """Wait until the region's captured content differs from its initial frame."""
+        if not _is_finite_number(timeout) or timeout < 0.1 or timeout > 60.0:
+            raise InteractionError(
+                "invalid_timeout",
+                "Region wait timeout must be between 0.1 and 60 seconds.",
+                details={"timeout_seconds": timeout},
+            )
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="kde-region-wait-") as temporary_dir:
+            capture_path = Path(temporary_dir) / "region.png"
+            initial_sha = self._region_capture_sha(region_id, capture_path)
+            while True:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    return {
+                        "region_id": region_id,
+                        "changed": False,
+                        "initial_sha256": initial_sha,
+                        "last_sha256": initial_sha,
+                        "timeout_seconds": timeout,
+                        "waited_seconds": round(time.monotonic() - started, 3),
+                        "note": "The region content did not change before the timeout.",
+                    }
+                time.sleep(min(0.25, remaining))
+                current_sha = self._region_capture_sha(region_id, capture_path)
+                if current_sha != initial_sha:
+                    return {
+                        "region_id": region_id,
+                        "changed": True,
+                        "initial_sha256": initial_sha,
+                        "changed_sha256": current_sha,
+                        "timeout_seconds": timeout,
+                        "waited_seconds": round(time.monotonic() - started, 3),
+                    }
+
+    def _region_capture_sha(self, region_id: str, capture_path: Path) -> str:
+        self.region_observe(region_id, screenshot_output=capture_path, overwrite=True)
+        return sha256(capture_path.read_bytes()).hexdigest()
 
     def screenshot(self, output: Path, *, overwrite: bool = False) -> dict[str, Any]:
         if self._user_desktop is not None:
@@ -1687,6 +1799,16 @@ def _is_finite_number(value: Any) -> bool:
         return isfinite(float(value))
     except (OverflowError, ValueError):
         return False
+
+
+def _validate_settle_seconds(seconds: int) -> int:
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 0 <= seconds <= 5:
+        raise InteractionError(
+            "invalid_settle_seconds",
+            "Settle seconds must be an integer from 0 (off) through 5.",
+            details={"settle_seconds": seconds},
+        )
+    return seconds
 
 
 def _validate_region_rectangle(x: int, y: int, width: int, height: int) -> None:

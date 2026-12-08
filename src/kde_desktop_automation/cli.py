@@ -192,10 +192,23 @@ def input_button_down(
 def input_button_up(
     ctx: Context,
     button: MouseButton = typer.Option("left", "--button", help="Held button to release."),
+    settle_seconds: int = typer.Option(
+        0,
+        "--settle-seconds",
+        min=0,
+        max=5,
+        help="Wait this long afterwards and attach verification evidence.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Release a held pointer button without moving the pointer."""
-    _run(lambda: (_operations(ctx).input_button_up(button=button), []), json_output=json_output)
+    _run(
+        lambda: (
+            _operations(ctx).input_button_up(button=button, settle_seconds=settle_seconds),
+            [],
+        ),
+        json_output=json_output,
+    )
 
 
 @input_app.command("move")
@@ -203,10 +216,20 @@ def input_move(
     ctx: Context,
     x: int = typer.Argument(..., help="Logical desktop x coordinate; negative origins are valid."),
     y: int = typer.Argument(..., help="Logical desktop y coordinate; negative origins are valid."),
+    settle_seconds: int = typer.Option(
+        0,
+        "--settle-seconds",
+        min=0,
+        max=5,
+        help="Wait this long afterwards and attach verification evidence.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Move the pointer; button state is unchanged, so this works between down and up."""
-    _run(lambda: (_operations(ctx).input_move(x, y), []), json_output=json_output)
+    _run(
+        lambda: (_operations(ctx).input_move(x, y, settle_seconds=settle_seconds), []),
+        json_output=json_output,
+    )
 
 
 @input_app.command("health-check")
@@ -300,6 +323,22 @@ def create_region(
             ),
             [],
         ),
+        json_output=json_output,
+    )
+
+
+@region_app.command("wait")
+def wait_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    timeout: float = typer.Option(
+        10.0, "--timeout", min=0.1, max=60.0, help="Bounded wait for the region content to change."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Wait until the region's captured content differs from its initial frame."""
+    _run(
+        lambda: (_operations(ctx).region_wait(region_id, timeout=timeout), []),
         json_output=json_output,
     )
 
@@ -428,12 +467,21 @@ def click_region(
     x: int = typer.Argument(..., help="Region-local horizontal logical pixel."),
     y: int = typer.Argument(..., help="Region-local vertical logical pixel."),
     button: MouseButton = typer.Option("left", "--button", help="Mouse button."),
+    settle_seconds: int = typer.Option(
+        0,
+        "--settle-seconds",
+        min=0,
+        max=5,
+        help="Wait this long afterwards and attach verification evidence.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Click one point using coordinates relative to the selected region."""
     _run(
         lambda: (
-            _operations(ctx).region_click_at(region_id, x, y, button=button),
+            _operations(ctx).region_click_at(
+                region_id, x, y, button=button, settle_seconds=settle_seconds
+            ),
             [],
         ),
         json_output=json_output,
@@ -476,6 +524,13 @@ def drag_region(
         max=MAX_DRAG_PAUSE_MS,
         help="Time to pause at the destination before releasing the button.",
     ),
+    settle_seconds: int = typer.Option(
+        0,
+        "--settle-seconds",
+        min=0,
+        max=5,
+        help="Wait this long afterwards and attach verification evidence.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Drag using region-local coordinates; the full path stays within the region."""
@@ -492,6 +547,7 @@ def drag_region(
                 duration_ms=duration_ms,
                 hold_ms=hold_ms,
                 end_pause_ms=end_pause_ms,
+                settle_seconds=settle_seconds,
             ),
             [],
         ),
@@ -1030,11 +1086,21 @@ def input_click_at(
     x: int = typer.Argument(..., help="Logical desktop x coordinate; negative origins are valid."),
     y: int = typer.Argument(..., help="Logical desktop y coordinate; negative origins are valid."),
     button: MouseButton = typer.Option("left", "--button", help="Mouse button."),
+    settle_seconds: int = typer.Option(
+        0,
+        "--settle-seconds",
+        min=0,
+        max=5,
+        help="Wait this long afterwards and attach verification evidence.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Click a global logical-desktop point, not a window-relative point."""
     _run(
-        lambda: (_operations(ctx).input_click_at(x, y, button=button), []),
+        lambda: (
+            _operations(ctx).input_click_at(x, y, button=button, settle_seconds=settle_seconds),
+            [],
+        ),
         json_output=json_output,
     )
 
@@ -1074,6 +1140,13 @@ def input_drag(
         max=MAX_DRAG_PAUSE_MS,
         help="Time to pause at the destination before releasing the button.",
     ),
+    settle_seconds: int = typer.Option(
+        0,
+        "--settle-seconds",
+        min=0,
+        max=5,
+        help="Wait this long afterwards and attach verification evidence.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Drag between global logical-desktop points; every sampled point must be on a display."""
@@ -1089,6 +1162,7 @@ def input_drag(
                 duration_ms=duration_ms,
                 hold_ms=hold_ms,
                 end_pause_ms=end_pause_ms,
+                settle_seconds=settle_seconds,
             ),
             [],
         ),
