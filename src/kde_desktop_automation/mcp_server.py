@@ -137,7 +137,9 @@ request submission, not verified playback effect.
 Private sessions auto-stop after six hours by default. `kde_session_create`
 accepts `duration_seconds=-1` for an indefinite lease; use `kde_session_extend`
 to add time or switch to an indefinite lease, and `kde_session_stop` to close
-one immediately.
+one immediately. `kde_session_launch_entry` launches a validated desktop-entry
+application inside a private session; prefer it over raw argv when the entry ID
+is known.
 
 PipeWire audio tools are live-user-desktop only. They require
 `session='user-desktop'`, may reveal active application audio streams, and can
@@ -466,6 +468,33 @@ def create_mcp_server(
         argv[0] is the executable; shell parsing is not performed.
         """
         return _invoke(lambda: manager_factory().launch_application(session_id, tuple(argv)))
+
+    @server.tool(
+        name="kde_session_launch_entry",
+        description=(
+            "Launch a validated desktop-entry application (for example 'org.kde.kate') inside "
+            "a managed private KWin session. The entry's Exec line is parsed and its "
+            "executable resolved; hidden entries are rejected. No shell is used."
+        ),
+        annotations=ToolAnnotations(destructiveHint=False, openWorldHint=True),
+        structured_output=False,
+    )
+    def session_launch_entry(
+        session_id: PrivateSessionId,
+        entry: Annotated[str, Field(min_length=1, max_length=256)],
+        args: Annotated[
+            list[Annotated[str, Field(min_length=1, max_length=4096)]],
+            Field(max_length=64),
+        ] | None = None,
+    ) -> CallToolResult:
+        """Launch a desktop entry by ID with optional arguments inside a private session."""
+        return _invoke(
+            lambda: manager_factory().launch_desktop_entry(
+                session_id,
+                entry,
+                tuple(args or []),
+            )
+        )
 
     @server.tool(
         name="kde_window_list",

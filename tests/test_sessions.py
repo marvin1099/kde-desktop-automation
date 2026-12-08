@@ -872,3 +872,80 @@ def test_private_button_hold_reports_point_state_and_rejects_out_of_bounds(
         manager.button_down(session.session_id, 800, 600)
 
     assert error.value.code == "coordinates_out_of_bounds"
+
+
+def _write_desktop_entry(tmp_path: Path, name: str, exec_value: str, **extras: str) -> Path:
+    applications = tmp_path / "applications"
+    applications.mkdir(parents=True, exist_ok=True)
+    lines = ["[Desktop Entry]", "Type=Application", f"Exec={exec_value}", f"Name={name}"]
+    lines.extend(f"{key}={value}" for key, value in extras.items())
+    entry = applications / name
+    entry.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return entry
+
+
+def test_launch_desktop_entry_resolves_exec_and_substitutes_arguments(
+    manager: SessionManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    editor = tmp_path / "bin-editor"
+    editor.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    editor.chmod(0o755)
+    _write_desktop_entry(
+        tmp_path,
+        "org.example.editor.desktop",
+        f"{editor} %F --verbose",
+    )
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_DATA_DIRS", raising=False)
+    session = manager.create_agent_session("entry-launch", 800, 600)
+
+    result = manager.launch_desktop_entry(
+        session.session_id,
+        "org.example.editor",
+        ("/tmp/a.txt", "/tmp/b.txt"),
+    )
+
+    assert result["desktop_entry"] == "org.example.editor.desktop"
+    assert result["resolved_argv"] == [
+        str(editor),
+        "/tmp/a.txt",
+        "/tmp/b.txt",
+        "--verbose",
+    ]
+    launched_argv = manager.backend.launch_calls[-1]
+    assert launched_argv == (str(editor), "/tmp/a.txt", "/tmp/b.txt", "--verbose")
+
+
+def test_launch_desktop_entry_rejects_missing_hidden_and_dbus_only_entries(
+    manager: SessionManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_DATA_DIRS", raising=False)
+    session = manager.create_agent_session("entry-guard", 800, 600)
+
+    with pytest.raises(InteractionError) as error:
+        manager.launch_desktop_entry(session.session_id, "org.missing.app")
+    assert error.value.code == "desktop_entry_not_found"
+
+    _write_desktop_entry(
+        tmp_path,
+        "org.example.hidden.desktop",
+        "hidden-app",
+        NoDisplay="true",
+    )
+    with pytest.raises(InteractionError) as error:
+        manager.launch_desktop_entry(session.session_id, "org.example.hidden")
+    assert error.value.code == "desktop_entry_hidden"
+
+    dbus_only = _write_desktop_entry(tmp_path, "org.example.dbus.desktop", "")
+    dbus_only.write_text(
+        "[Desktop Entry]\nType=Application\nName=dbus\nDBusActivatable=true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(InteractionError) as error:
+        manager.launch_desktop_entry(session.session_id, "org.example.dbus")
+    assert error.value.code == "desktop_entry_invalid"

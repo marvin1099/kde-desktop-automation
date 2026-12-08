@@ -137,5 +137,6 @@ MCP_TRANSPORT_ONLY_TOOLS = frozenset(
         "kde_session_stop",
         "kde_session_extend",
         "kde_session_launch",
+        "kde_session_launch_entry",
     }
 )

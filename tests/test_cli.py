@@ -1137,3 +1137,30 @@ def test_input_hold_cli_uses_explicit_target_and_split_phases(monkeypatch) -> No
         ("button-down", "user-desktop", 30, 41, "right", 60),
         ("button-up", "user-desktop", "right"),
     ]
+
+
+def test_launch_entry_cli_resolves_the_desktop_entry(monkeypatch, tmp_path) -> None:
+    calls = []
+
+    class FakeManager:
+        def launch_desktop_entry(self, session_id, entry, args):
+            calls.append(("launch-entry", session_id, entry, args))
+            return {"session_id": session_id, "desktop_entry": entry}
+
+    monkeypatch.setattr("kde_desktop_automation.cli._manager", FakeManager)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "session",
+            "launch-entry",
+            "agent-0123456789ab",
+            "org.kde.kate",
+            "/tmp/note.txt",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert calls == [("launch-entry", "agent-0123456789ab", "org.kde.kate", ("/tmp/note.txt",))]
+    assert json.loads(result.stdout)["data"]["desktop_entry"] == "org.kde.kate"

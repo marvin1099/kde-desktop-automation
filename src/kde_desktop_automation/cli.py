@@ -646,6 +646,27 @@ def launch_application(
     )
 
 
+@session_app.command("launch-entry")
+def launch_desktop_entry(
+    session_id: str = typer.Argument(..., help="Managed private session ID."),
+    entry: str = typer.Argument(..., help="Desktop-entry ID such as 'org.kde.kate'."),
+    args: list[str] = typer.Argument(
+        None,
+        metavar="[ARGS]...",
+        help="Optional arguments substituted into the entry's Exec line.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Launch a validated desktop-entry application inside the private session."""
+    _run(
+        lambda: (
+            _manager().launch_desktop_entry(session_id, entry, tuple(args or [])),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
 @session_app.command("key")
 def send_key(
     session_id: str = typer.Argument(..., help="Managed private session ID."),

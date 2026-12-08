@@ -85,7 +85,13 @@ the live desktop. To probe live window/input capabilities, explicitly run
 `kde-desktop --session user-desktop capabilities`.
 
 `session launch` passes the executable and arguments directly (no shell) and
-records the launched process for session cleanup. The legacy `session key`,
+records the launched process for session cleanup.
+`session launch-entry SESSION_ID ENTRY [ARGS...]` (MCP
+`kde_session_launch_entry`) resolves a desktop entry by ID from the XDG
+application directories, validates it (Type=Application, visible, Exec
+present), substitutes arguments into its field codes, resolves the executable,
+and launches it inside the private session — the robust path when you know the
+application but not its exact binary path. The legacy `session key`,
 `type`, and `click` commands keep their original current-focus/output-pixel
 semantics. Use the shared `--session ... window` and `input` commands below when
 you want to inspect and explicitly target a specific window.

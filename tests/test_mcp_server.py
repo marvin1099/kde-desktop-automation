@@ -849,6 +849,33 @@ def test_mcp_session_lifecycle_routes_lease_duration() -> None:
     ]
 
 
+def test_mcp_session_launch_entry_resolves_entries_via_manager() -> None:
+    calls = []
+
+    class FakeManager:
+        def launch_desktop_entry(self, session_id, entry, args):
+            calls.append(("launch-entry", session_id, entry, args))
+            return {"session_id": session_id, "desktop_entry": entry}
+
+    server = create_mcp_server(manager_factory=FakeManager)
+
+    result = asyncio.run(
+        server.call_tool(
+            "kde_session_launch_entry",
+            {
+                "session_id": "agent-123456789abc",
+                "entry": "org.kde.kate",
+                "args": ["/tmp/note.txt"],
+            },
+        )
+    )
+
+    assert isinstance(result, CallToolResult)
+    assert result.isError is False
+    assert result.structuredContent["data"]["desktop_entry"] == "org.kde.kate"
+    assert calls == [("launch-entry", "agent-123456789abc", "org.kde.kate", ("/tmp/note.txt",))]
+
+
 def test_mcp_routes_real_desktop_only_when_explicitly_selected() -> None:
     server = _server()
 

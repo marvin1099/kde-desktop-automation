@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import configparser
 import fcntl
 import json
 import os
 import re
 import select
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -652,6 +655,22 @@ class SessionManager:
                 "window_id": window_id,
             },
             "coordinate_space": "screenshot-pixels",
+        }
+
+    def launch_desktop_entry(
+        self,
+        session_id: str,
+        entry: str,
+        args: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Launch a validated desktop-entry application inside the private session."""
+        entry_path, entry_id = _find_desktop_entry(entry)
+        argv = _desktop_entry_argv(entry_path, args)
+        result = self.launch_application(session_id, argv)
+        return result | {
+            "desktop_entry": entry_id,
+            "entry_path": str(entry_path),
+            "resolved_argv": list(argv),
         }
 
     def launch_application(self, session_id: str, argv: tuple[str, ...]) -> dict[str, Any]:
@@ -1331,6 +1350,138 @@ class SessionManager:
         record = self._require_running(session_id)
         receipt = action(record, value)
         return receipt.to_dict(session_id=session_id, wayland_display=record.wayland_display)
+
+
+def _desktop_entry_data_dirs() -> list[Path]:
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    data_dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return [
+        Path(data_home),
+        *(Path(directory) for directory in data_dirs if directory),
+    ]
+
+
+def _find_desktop_entry(entry: str) -> tuple[Path, str]:
+    if (
+        not isinstance(entry, str)
+        or not entry
+        or "/" in entry
+        or len(entry) > 256
+        or entry.startswith(".")
+    ):
+        raise InteractionError(
+            "invalid_desktop_entry",
+            "A desktop-entry ID such as 'org.kde.kate' or 'org.kde.kate.desktop' is required.",
+            details={"entry": entry},
+        )
+    entry_id = entry if entry.endswith(".desktop") else f"{entry}.desktop"
+    searched: list[str] = []
+    for directory in _desktop_entry_data_dirs():
+        candidate = directory / "applications" / entry_id
+        searched.append(str(candidate))
+        if candidate.is_file():
+            return candidate, entry_id
+    raise InteractionError(
+        "desktop_entry_not_found",
+        "No desktop entry with this ID was found in the XDG application directories.",
+        details={"entry": entry_id, "searched": searched},
+    )
+
+
+def _desktop_entry_argv(entry_path: Path, args: tuple[str, ...]) -> tuple[str, ...]:
+    try:
+        contents = entry_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "The desktop entry could not be read.",
+            details={"entry_path": str(entry_path), "reason": str(exc)},
+        ) from exc
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(contents)
+    except configparser.Error as exc:
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "The desktop entry is not a valid INI document.",
+            details={"entry_path": str(entry_path), "reason": str(exc)},
+        ) from exc
+    if not parser.has_section("Desktop Entry"):
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "The desktop entry has no [Desktop Entry] section.",
+            details={"entry_path": str(entry_path)},
+        )
+    section = parser["Desktop Entry"]
+    if section.get("Type", "").strip() != "Application":
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "Only Type=Application desktop entries can be launched.",
+            details={"entry_path": str(entry_path), "type": section.get("Type")},
+        )
+    if (
+        section.get("Hidden", "false").strip().lower() == "true"
+        or section.get("NoDisplay", "false").strip().lower() == "true"
+    ):
+        raise InteractionError(
+            "desktop_entry_hidden",
+            "The desktop entry is hidden from launchers; launch it by explicit argv instead.",
+            details={"entry_path": str(entry_path)},
+        )
+    exec_value = section.get("Exec", "").strip()
+    if not exec_value:
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "The desktop entry has no Exec line; DBusActivatable-only entries are not "
+            "supported. Launch the executable by explicit argv instead.",
+            details={"entry_path": str(entry_path)},
+        )
+    try:
+        tokens = shlex.split(exec_value)
+    except ValueError as exc:
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "The Exec line could not be parsed.",
+            details={"entry_path": str(entry_path), "reason": str(exc)},
+        ) from exc
+
+    file_codes = {"%f", "%F", "%u", "%U"}
+    argv: list[str] = []
+    for token in tokens:
+        if token in file_codes:
+            argv.extend(args)
+        elif token in {"%i", "%c", "%k", "%%"}:
+            continue
+        elif token.startswith("%"):
+            raise InteractionError(
+                "desktop_entry_invalid",
+                "The Exec line uses an unsupported field code.",
+                details={"entry_path": str(entry_path), "field_code": token},
+            )
+        else:
+            argv.append(token)
+    if not any(token in file_codes for token in tokens):
+        argv.extend(args)
+    if not argv or not argv[0]:
+        raise InteractionError(
+            "desktop_entry_invalid",
+            "The Exec line is empty after parsing.",
+            details={"entry_path": str(entry_path)},
+        )
+    executable = argv[0]
+    resolved = (
+        executable
+        if os.path.isabs(executable)
+        else shutil.which(executable, path=os.environ.get("PATH"))
+    )
+    if not resolved or not os.path.isfile(resolved):
+        raise InteractionError(
+            "desktop_entry_not_executable",
+            "The desktop entry's executable was not found on PATH.",
+            details={"entry_path": str(entry_path), "executable": executable},
+        )
+    argv[0] = resolved
+    return tuple(argv)
 
 
 def _global_pointer_semantics(result: dict[str, Any]) -> dict[str, Any]:
