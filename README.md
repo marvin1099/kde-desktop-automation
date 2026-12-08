@@ -121,6 +121,7 @@ ID or `user-desktop` when intentionally using the live desktop.
 - [Examples](docs/examples.md)
 - [Interface and design notes](docs/interface.md)
 - [Automation roadmap](docs/automation-roadmap.md)
+- [Agent consistency plan](docs/agent-consistency.md)
 - [Release process](docs/releasing.md)
 
 ## Development

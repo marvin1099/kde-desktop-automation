@@ -159,6 +159,13 @@ properties can be tested.
 
 ## AI and scripting usability
 
+Observed agent sessions show two recurring failure classes — coordinate
+over-correction loops and unused regions — and a proven external interaction
+model suggests concrete fixes (window-anchored dynamic regions, post-action
+settle evidence, bounded screenshot downscaling, anchor-first guidance).
+The analysis and prioritized plan live in
+[`agent-consistency.md`](agent-consistency.md).
+
 - The CLI should keep global target placement visible at both group and leaf
   help levels. Use `--json` in scripts rather than parsing the human-readable
   tables, and pass the target explicitly in every multi-session workflow.
