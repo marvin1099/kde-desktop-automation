@@ -310,11 +310,14 @@ class FakeOperations:
     def region_click_at(
         self,
         region_id: str,
-        x: int,
-        y: int,
+        x: int | None,
+        y: int | None,
         *,
         button: str = "left",
         settle_seconds: int = 0,
+        cell: str | None = None,
+        cell_width: int | None = None,
+        cell_height: int | None = None,
     ) -> dict[str, Any]:
         data: dict[str, Any] = {
             "target": {"kind": self.session},
@@ -322,9 +325,42 @@ class FakeOperations:
             "point": [x, y],
             "button": button,
         }
+        if cell is not None:
+            data["cell"] = cell
         if settle_seconds:
             data["settle"] = {"settle_seconds": settle_seconds}
         return data
+
+    def region_ocr(
+        self,
+        region_id: str,
+        *,
+        lang: str | None = None,
+        min_confidence: float = 40.0,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "region_id": region_id,
+            "words": [],
+            "lines": [],
+            "lang": lang,
+            "min_confidence": min_confidence,
+        }
+
+    def region_grid(
+        self,
+        region_id: str,
+        *,
+        cell_width: int,
+        cell_height: int,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "region_id": region_id,
+            "cell": {"width": cell_width, "height": cell_height},
+            "grid": {"rows": 2, "cols": 3},
+            "cells": [],
+        }
 
     def region_drag(
         self,
@@ -593,6 +629,8 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_region_click",
         "kde_region_drag",
         "kde_region_wait",
+        "kde_region_ocr",
+        "kde_region_grid",
         "kde_media_list",
         "kde_media_inspect",
         "kde_media_control",
@@ -658,6 +696,8 @@ def test_mcp_registers_shared_desktop_and_private_lifecycle_tools() -> None:
         "kde_region_click",
         "kde_region_drag",
         "kde_region_wait",
+        "kde_region_ocr",
+        "kde_region_grid",
         "kde_media_list",
         "kde_media_inspect",
         "kde_media_control",

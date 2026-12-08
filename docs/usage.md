@@ -210,6 +210,22 @@ take region-local logical pixels and reject coordinates outside the rectangle.
 hash differs from the initial frame — a bounded "wait until this actually
 changed" predicate for menus and dialogs.
 
+`region ocr REGION_ID [--lang]` runs **space-aware OCR** over a fresh
+downscaled capture of the region: tesseract's TSV output yields word *and*
+line tokens, each with its box, region-local center, and desktop coordinate —
+never a bare text dump. Tokens are advisory coordinates, not actionable
+controls: click them via the returned coordinates and verify with
+`settle_seconds` or `kde_region_wait`. Confidence is reported per token and
+filtered by `--min-confidence`; requires `tesseract` on PATH.
+
+`region grid REGION_ID --cell-width --cell-height` tiles the region into
+positional rectangle targets (`r{row},c{col}`, centers included) plus one
+downscaled capture — for uniform UIs such as toolbars and tiled panels.
+`region click REGION_ID --cell "2,5" --cell-width 30 --cell-height 30` (or
+`--cell "r2,c5"`) clicks a cell's center; cell addressing assumes the elements
+actually match that pitch — prefer detected targets when they exist, and
+verify every click. Cell names are positional, not semantic.
+
 Pointer actions accept `--settle-seconds` (MCP `settle_seconds`, 0–5, default
 0): the tool waits that long after submission and attaches a verification
 block — active window, pointer position, window list, and (in MCP) an embedded

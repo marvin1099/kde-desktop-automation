@@ -327,6 +327,60 @@ def create_region(
     )
 
 
+@region_app.command("ocr")
+def ocr_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    lang: str | None = typer.Option(None, "--lang", help="Tesseract language code(s), e.g. eng."),
+    min_confidence: float = typer.Option(
+        40.0, "--min-confidence", min=0.0, max=100.0, help="Drop tokens below this confidence."
+    ),
+    max_width: int = typer.Option(
+        1024, "--max-width", min=128, max=7680, help="Capture width for the OCR pass."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Run space-aware OCR over the region and return positioned text tokens."""
+    _run(
+        lambda: (
+            _operations(ctx).region_ocr(
+                region_id,
+                lang=lang,
+                min_confidence=min_confidence,
+                max_width=max_width,
+            ),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
+@region_app.command("grid")
+def grid_region(
+    ctx: Context,
+    region_id: str = typer.Argument(..., help="Region reference returned by region create."),
+    cell_width: int = typer.Option(..., "--cell-width", min=1, help="Grid cell width."),
+    cell_height: int = typer.Option(..., "--cell-height", min=1, help="Grid cell height."),
+    max_width: int = typer.Option(
+        1024, "--max-width", min=128, max=7680, help="Capture width for the context image."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
+) -> None:
+    """Tile the region into positional rectangle targets for uniform UIs."""
+    _run(
+        lambda: (
+            _operations(ctx).region_grid(
+                region_id,
+                cell_width=cell_width,
+                cell_height=cell_height,
+                max_width=max_width,
+            ),
+            [],
+        ),
+        json_output=json_output,
+    )
+
+
 @region_app.command("wait")
 def wait_region(
     ctx: Context,
@@ -464,9 +518,18 @@ def observe_region(
 def click_region(
     ctx: Context,
     region_id: str = typer.Argument(..., help="Region reference returned by region create."),
-    x: int = typer.Argument(..., help="Region-local horizontal logical pixel."),
-    y: int = typer.Argument(..., help="Region-local vertical logical pixel."),
+    x: int | None = typer.Argument(None, help="Region-local horizontal logical pixel."),
+    y: int | None = typer.Argument(None, help="Region-local vertical logical pixel."),
     button: MouseButton = typer.Option("left", "--button", help="Mouse button."),
+    cell: str | None = typer.Option(
+        None, "--cell", help="Grid cell address 'row,col' instead of x/y."
+    ),
+    cell_width: int | None = typer.Option(
+        None, "--cell-width", min=1, help="Grid cell width (required with --cell)."
+    ),
+    cell_height: int | None = typer.Option(
+        None, "--cell-height", min=1, help="Grid cell height (required with --cell)."
+    ),
     settle_seconds: int = typer.Option(
         0,
         "--settle-seconds",
@@ -476,11 +539,18 @@ def click_region(
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
-    """Click one point using coordinates relative to the selected region."""
+    """Click one point or grid cell using coordinates relative to the selected region."""
     _run(
         lambda: (
             _operations(ctx).region_click_at(
-                region_id, x, y, button=button, settle_seconds=settle_seconds
+                region_id,
+                x,
+                y,
+                button=button,
+                settle_seconds=settle_seconds,
+                cell=cell,
+                cell_width=cell_width,
+                cell_height=cell_height,
             ),
             [],
         ),

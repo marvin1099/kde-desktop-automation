@@ -82,7 +82,10 @@ span more than one output, use one region per output or pick the output holding
 the interactive controls. Recreate or widen the region only when the task moves
 or outgrows it. Never iterate blind coordinate nudges: when an input misses,
 re-anchor — refresh the window list, inspect the target, and use a (window-
-anchored) region — instead of adjusting offsets by trial and error.
+anchored) region — instead of adjusting offsets by trial and error. For
+in-region targeting, `kde_region_ocr` provides space-aware text tokens and
+`kde_region_grid` provides positional cells; both are advisory and must be
+verified after clicking.
 
 Input receipts always mean events were submitted to the compositor, never that
 an application received them. `kde_input_health_check` moves the pointer one
@@ -1224,12 +1227,18 @@ def create_mcp_server(
     async def region_click(
         session: TargetSession,
         region_id: RegionId,
-        x: LogicalCoordinate,
-        y: LogicalCoordinate,
+        x: LogicalCoordinate | None = None,
+        y: LogicalCoordinate | None = None,
         button: Literal["left", "middle", "right"] = "left",
         settle_seconds: Annotated[int, Field(strict=True, ge=0, le=5)] = 0,
+        cell: Annotated[
+            str | None,
+            Field(pattern=r"^(?:r\d+|d?\d+)\s*,\s*(?:c\d+|\d+)$"),
+        ] = None,
+        cell_width: Annotated[int | None, Field(strict=True, ge=1, le=32_768)] = None,
+        cell_height: Annotated[int | None, Field(strict=True, ge=1, le=32_768)] = None,
     ) -> CallToolResult:
-        """Click using region-local pixels after checking the saved region bounds."""
+        """Click using region-local pixels or a grid cell address after bounds checks."""
 
         def action() -> tuple[dict[str, Any], bytes | None]:
             operations = desktop_operations(session)
@@ -1239,10 +1248,68 @@ def create_mcp_server(
                 y,
                 button=button,
                 settle_seconds=settle_seconds,
+                cell=cell,
+                cell_width=cell_width,
+                cell_height=cell_height,
             )
             return data, _settle_image(operations, data)
 
         return await _invoke_with_image(action)
+
+    @server.tool(
+        name="kde_region_ocr",
+        description=(
+            "Space-aware OCR over a fresh downscaled capture of the region: returns word and "
+            "line tokens with region-local and desktop coordinates (tesseract TSV). Tokens "
+            "are advisory coordinates, not actionable controls — click them via the "
+            "coordinates and verify. Requires tesseract."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    async def region_ocr(
+        session: TargetSession,
+        region_id: RegionId,
+        lang: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9_+-]{1,16}$")] = None,
+        min_confidence: Annotated[float, Field(ge=0.0, le=100.0)] = 40.0,
+        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
+    ) -> CallToolResult:
+        """Run space-aware OCR over the region and return positioned text tokens."""
+        return await _invoke_in_worker(
+            lambda: desktop_operations(session).region_ocr(
+                region_id,
+                lang=lang,
+                min_confidence=min_confidence,
+                max_width=max_width,
+            )
+        )
+
+    @server.tool(
+        name="kde_region_grid",
+        description=(
+            "Tile the region into positional rectangle targets (cells named 'r{row},c{col}') "
+            "for uniform UIs such as toolbars. Cells assume the given pitch matches the "
+            "elements; verify clicks and re-check when the layout changes."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        structured_output=False,
+    )
+    def region_grid(
+        session: TargetSession,
+        region_id: RegionId,
+        cell_width: Annotated[int, Field(strict=True, ge=1, le=32_768)],
+        cell_height: Annotated[int, Field(strict=True, ge=1, le=32_768)],
+        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
+    ) -> CallToolResult:
+        """Return positional grid cells over the region with one downscaled capture."""
+        return _invoke(
+            lambda: desktop_operations(session).region_grid(
+                region_id,
+                cell_width=cell_width,
+                cell_height=cell_height,
+                max_width=max_width,
+            )
+        )
 
     @server.tool(
         name="kde_region_drag",

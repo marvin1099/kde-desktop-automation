@@ -1390,3 +1390,110 @@ def test_region_store_roundtrips_both_region_kinds(tmp_path) -> None:
         encoding="utf-8",
     )
     assert store.get("region-aaaaaaaaaaaa")["kind"] == "output"
+
+
+def test_region_grid_and_cell_click_address_uniform_uis(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor")
+
+    grid = operations.region_grid(region["region_id"], cell_width=100, cell_height=100)
+
+    assert grid["grid"] == {"rows": 3, "cols": 4}
+    assert grid["cell_count"] == 12
+    assert grid["cells"][0]["cell"] == "r0,c0"
+    assert grid["cells"][0]["center_desktop"] == {"x": 150, "y": 100}
+    assert grid["cells"][-1]["center_desktop"] == {"x": 450, "y": 300}
+    assert "capture" in grid
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_grid(region["region_id"], cell_width=500, cell_height=100)
+    assert error.value.code == "invalid_grid_cell"
+
+    clicked = operations.region_click_at(
+        region["region_id"], cell="r1,c1", cell_width=100, cell_height=100
+    )
+
+    assert ("click_at", 250, 200, "left") in backend.calls
+    assert clicked["region_local_point"] == {"x": 150, "y": 150}
+    assert clicked["cell"] == "r1,c1"
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_click_at(region["region_id"], cell="5,5", cell_width=100, cell_height=100)
+    assert error.value.code == "region_coordinate_out_of_bounds"
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_click_at(region["region_id"], cell="1,1")
+    assert error.value.code == "invalid_region_coordinate"
+
+
+def test_region_ocr_returns_space_aware_tokens(tmp_path, monkeypatch) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor")
+    tsv = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth"
+        "\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t100\t200\t80\t20\t95.5\tNew\n"
+        "5\t1\t1\t1\t1\t2\t190\t200\t60\t20\t90.1\tGame\n"
+    )
+    captured_commands: list[tuple[str, ...]] = []
+
+    def fake_run_command(argv, *, env, timeout):
+        captured_commands.append(tuple(str(part) for part in argv))
+        return type("Result", (), {"returncode": 0, "stdout": tsv, "stderr": ""})()
+
+    monkeypatch.setattr("kde_desktop_automation.operations.run_command", fake_run_command)
+
+    result = operations.region_ocr(region["region_id"])
+
+    assert captured_commands[0][-2:] == ("stdout", "tsv")
+    assert result["word_count"] == 2
+    assert result["words"][0] == {
+        "text": "New",
+        "confidence": 95.5,
+        "box": {
+            "x": 100.0,
+            "y": 200.0,
+            "width": 80.0,
+            "height": 20.0,
+            "coordinate_space": "region-local-logical-pixels",
+        },
+        "center_region_local": {"x": 140.0, "y": 210.0},
+        "center_desktop": {"x": 240.0, "y": 260.0},
+    }
+    assert result["lines"][0]["text"] == "New Game"
+    assert result["lines"][0]["center_desktop"] == {"x": 275.0, "y": 260.0}
+    assert result["mapping"]["pixels_per_logical_pixel"] == 1.0
+    assert "advisory" in result["note"]
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_ocr(region["region_id"], lang="eng$")
+    assert error.value.code == "invalid_ocr_lang"
+
+
+def test_region_ocr_requires_tesseract(tmp_path, monkeypatch) -> None:
+    backend = FakeUserDesktop()
+    backend.window_records["w-anchor"] = _anchored_window("w-anchor", 100, 50)
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+    region = operations.region_create_window("w-anchor")
+    monkeypatch.setattr("kde_desktop_automation.operations.shutil.which", lambda name: None)
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_ocr(region["region_id"])
+
+    assert error.value.code == "ocr_unavailable"

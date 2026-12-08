@@ -77,6 +77,8 @@ SHARED_OPERATION_CATALOG = (
     OperationSurface("region_click_at", ("region", "click"), "kde_region_click"),
     OperationSurface("region_drag", ("region", "drag"), "kde_region_drag"),
     OperationSurface("region_wait", ("region", "wait"), "kde_region_wait"),
+    OperationSurface("region_ocr", ("region", "ocr"), "kde_region_ocr"),
+    OperationSurface("region_grid", ("region", "grid"), "kde_region_grid"),
     OperationSurface("media_players", ("media", "list"), "kde_media_list"),
     OperationSurface("media_inspect", ("media", "inspect"), "kde_media_inspect"),
     OperationSurface("media_control", ("media", "control"), "kde_media_control"),

@@ -1032,7 +1032,18 @@ def test_region_cli_uses_explicit_target_and_region_local_coordinates(monkeypatc
             calls.append(("create", self.session, display_name, x, y, width, height))
             return {"region_id": "region-0123456789ab", "target": {"kind": self.session}}
 
-        def region_click_at(self, region_id, x, y, *, button="left", settle_seconds=0):
+        def region_click_at(
+            self,
+            region_id,
+            x,
+            y,
+            *,
+            button="left",
+            settle_seconds=0,
+            cell=None,
+            cell_width=None,
+            cell_height=None,
+        ):
             calls.append(("click", self.session, region_id, x, y, button))
             return {"region_id": region_id, "point": [x, y], "button": button}
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import tempfile
 import threading
 import time
@@ -33,7 +35,7 @@ from kde_desktop_automation.holds import (
     validate_hold_seconds,
 )
 from kde_desktop_automation.paths import RuntimePaths
-from kde_desktop_automation.process import find_executable
+from kde_desktop_automation.process import find_executable, run_command
 from kde_desktop_automation.regions import RegionStore
 from kde_desktop_automation.sessions import SessionManager
 
@@ -895,6 +897,39 @@ class DesktopOperations:
         resolved = self._resolve_region(region_id)
         return self._public_region(resolved)
 
+    def _region_capture(
+        self,
+        region_id: str,
+        capture_path: Path,
+        *,
+        overwrite: bool = True,
+        max_width: int | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Capture one fresh region screenshot and return the resolved region with it."""
+        resolved = self._resolve_region(region_id)
+        if self._user_desktop is not None:
+            capture = self._user_desktop.screenshot_area(
+                capture_path,
+                x=resolved["x"],
+                y=resolved["y"],
+                width=resolved["width"],
+                height=resolved["height"],
+                overwrite=overwrite,
+                max_width=max_width,
+            )
+        else:
+            capture = self._private_manager().screenshot_area(
+                self._private_session_id(),
+                capture_path,
+                x=resolved["x"],
+                y=resolved["y"],
+                width=resolved["width"],
+                height=resolved["height"],
+                overwrite=overwrite,
+                max_width=max_width,
+            )
+        return resolved, capture
+
     def region_observe(
         self,
         region_id: str,
@@ -904,32 +939,16 @@ class DesktopOperations:
         max_width: int | None = None,
     ) -> dict[str, Any]:
         """Capture a region and return only the structured context intersecting it."""
-        resolved = self._resolve_region(region_id)
+        resolved, screenshot = self._region_capture(
+            region_id,
+            screenshot_output,
+            overwrite=overwrite,
+            max_width=max_width,
+        )
         desktop_x = resolved["x"]
         desktop_y = resolved["y"]
         region_width = resolved["width"]
         region_height = resolved["height"]
-        if self._user_desktop is not None:
-            screenshot = self._user_desktop.screenshot_area(
-                screenshot_output,
-                x=desktop_x,
-                y=desktop_y,
-                width=region_width,
-                height=region_height,
-                overwrite=overwrite,
-                max_width=max_width,
-            )
-        else:
-            screenshot = self._private_manager().screenshot_area(
-                self._private_session_id(),
-                screenshot_output,
-                x=desktop_x,
-                y=desktop_y,
-                width=region_width,
-                height=region_height,
-                overwrite=overwrite,
-                max_width=max_width,
-            )
 
         region_bounds = {
             "x": desktop_x,
@@ -1034,27 +1053,59 @@ class DesktopOperations:
     def region_click_at(
         self,
         region_id: str,
-        x: int,
-        y: int,
+        x: int | None = None,
+        y: int | None = None,
         *,
         button: str = "left",
         settle_seconds: int = 0,
+        cell: str | None = None,
+        cell_width: int | None = None,
+        cell_height: int | None = None,
     ) -> dict[str, Any]:
         _validate_settle_seconds(settle_seconds)
         resolved = self._resolve_region(region_id)
+        if cell is not None or cell_width is not None or cell_height is not None:
+            if (
+                x is not None
+                or y is not None
+                or type(cell_width) is not int
+                or type(cell_height) is not int
+                or cell_width < 1
+                or cell_height < 1
+            ):
+                raise InteractionError(
+                    "invalid_region_coordinate",
+                    "Cell clicks require cell, cell_width, and cell_height and no x/y.",
+                    details={"cell": cell, "x": x, "y": y},
+                )
+            local_x, local_y = _parse_grid_cell(
+                cell or "",
+                cell_width,
+                cell_height,
+                resolved["width"],
+                resolved["height"],
+            )
+            x, y = local_x, local_y
+        if x is None or y is None:
+            raise InteractionError(
+                "invalid_region_coordinate",
+                "Provide either region-local x/y or a grid cell with cell_width/cell_height.",
+            )
         _validate_region_point(region_id, resolved["width"], resolved["height"], x, y)
         desktop_x = resolved["x"] + x
         desktop_y = resolved["y"] + y
         result = self.input_click_at(desktop_x, desktop_y, button=button)
-        return self._maybe_settle(
-            result
-            | {
-                "region_id": region_id,
-                "region_local_point": {"x": x, "y": y},
-                "desktop_point": {"x": desktop_x, "y": desktop_y},
-            },
-            settle_seconds,
-        )
+        merged = result | {
+            "region_id": region_id,
+            "region_local_point": {"x": x, "y": y},
+            "desktop_point": {"x": desktop_x, "y": desktop_y},
+        }
+        if cell is not None:
+            merged = merged | {
+                "cell": cell,
+                "cell_size": {"width": cell_width, "height": cell_height},
+            }
+        return self._maybe_settle(merged, settle_seconds)
 
     def region_drag(
         self,
@@ -1146,8 +1197,173 @@ class DesktopOperations:
                     }
 
     def _region_capture_sha(self, region_id: str, capture_path: Path) -> str:
-        self.region_observe(region_id, screenshot_output=capture_path, overwrite=True)
+        self._region_capture(region_id, capture_path)
         return sha256(capture_path.read_bytes()).hexdigest()
+
+    def region_ocr(
+        self,
+        region_id: str,
+        *,
+        lang: str | None = None,
+        min_confidence: float = 40.0,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
+        """Run space-aware OCR over a fresh region capture; tokens are advisory coordinates."""
+        _validate_ocr_lang(lang)
+        if (
+            isinstance(min_confidence, bool)
+            or not isinstance(min_confidence, (int, float))
+            or not isfinite(min_confidence)
+            or not 0.0 <= min_confidence <= 100.0
+        ):
+            raise InteractionError(
+                "invalid_ocr_confidence",
+                "min_confidence must be a number from 0 through 100.",
+                details={"min_confidence": min_confidence},
+            )
+        tesseract = shutil.which("tesseract")
+        if tesseract is None:
+            raise InteractionError(
+                "ocr_unavailable",
+                "tesseract is required for region OCR; install it (for example "
+                "'tesseract-ocr' on Debian/Ubuntu) and retry.",
+                details={"executable": "tesseract"},
+            )
+
+        with tempfile.TemporaryDirectory(prefix="kde-region-ocr-") as temporary_dir:
+            capture_path = Path(temporary_dir) / "region.png"
+            resolved, capture = self._region_capture(
+                region_id,
+                capture_path,
+                overwrite=True,
+                max_width=max_width,
+            )
+            command = [tesseract, str(capture_path), "stdout", "tsv"]
+            if lang is not None:
+                command.insert(1, lang)
+                command.insert(1, "-l")
+            result = run_command(command, env=os.environ, timeout=60.0)
+            if result.returncode != 0:
+                raise InteractionError(
+                    "ocr_failed",
+                    "tesseract could not process the region capture.",
+                    details={"reason": result.stderr.strip()[:500]},
+                )
+
+        ratio = capture["width"] / resolved["width"]
+        words, lines = _parse_tesseract_tsv(
+            result.stdout,
+            pixel_ratio=ratio,
+            origin_x=resolved["x"],
+            origin_y=resolved["y"],
+            min_confidence=float(min_confidence),
+        )
+        return {
+            "region_id": region_id,
+            "region": self._public_region(resolved),
+            "words": words,
+            "lines": lines,
+            "word_count": len(words),
+            "line_count": len(lines),
+            "pixel_ratio": ratio,
+            "mapping": {
+                "screenshot_space": "screenshot-pixels",
+                "region_space": "region-local-logical-pixels",
+                "pixels_per_logical_pixel": ratio,
+            },
+            "min_confidence": min_confidence,
+            "lang": lang,
+            "capture": capture,
+            "note": (
+                "OCR tokens are advisory coordinates, not actionable controls. Click via "
+                "region-local or desktop coordinates and verify with settle_seconds or "
+                "kde_region_wait."
+            ),
+        }
+
+    def region_grid(
+        self,
+        region_id: str,
+        *,
+        cell_width: int,
+        cell_height: int,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
+        """Tile the region into positional rectangle targets for uniform UIs."""
+        if (
+            any(type(value) is not int for value in (cell_width, cell_height))
+            or cell_width < 1
+            or cell_height < 1
+            or cell_width > 32_768
+            or cell_height > 32_768
+        ):
+            raise InteractionError(
+                "invalid_grid_cell",
+                "Grid cell dimensions must be positive integers.",
+                details={"cell_width": cell_width, "cell_height": cell_height},
+            )
+        resolved = self._resolve_region(region_id)
+        cols = resolved["width"] // cell_width
+        rows = resolved["height"] // cell_height
+        if cols < 1 or rows < 1:
+            raise InteractionError(
+                "invalid_grid_cell",
+                "The cell size must not exceed the region size.",
+                details={
+                    "cell": {"width": cell_width, "height": cell_height},
+                    "region_size": {
+                        "width": resolved["width"],
+                        "height": resolved["height"],
+                    },
+                },
+            )
+        cells: list[dict[str, Any]] = []
+        for row in range(rows):
+            for col in range(cols):
+                center_local_x = col * cell_width + cell_width // 2
+                center_local_y = row * cell_height + cell_height // 2
+                cells.append(
+                    {
+                        "cell": f"r{row},c{col}",
+                        "row": row,
+                        "col": col,
+                        "box": {
+                            "x": col * cell_width,
+                            "y": row * cell_height,
+                            "width": cell_width,
+                            "height": cell_height,
+                            "coordinate_space": "region-local-logical-pixels",
+                        },
+                        "center_region_local": {"x": center_local_x, "y": center_local_y},
+                        "center_desktop": {
+                            "x": resolved["x"] + center_local_x,
+                            "y": resolved["y"] + center_local_y,
+                        },
+                    }
+                )
+        with tempfile.TemporaryDirectory(prefix="kde-region-grid-") as temporary_dir:
+            capture_path = Path(temporary_dir) / "region.png"
+            _, capture = self._region_capture(
+                region_id,
+                capture_path,
+                overwrite=True,
+                max_width=max_width,
+            )
+        return {
+            "region_id": region_id,
+            "region": self._public_region(resolved),
+            "cell": {"width": cell_width, "height": cell_height},
+            "grid": {"rows": rows, "cols": cols},
+            "cell_count": len(cells),
+            "cells": cells,
+            "capture": capture,
+            "note": (
+                "Grid cells tile from the region's top-left corner; any remainder at the "
+                "right or bottom edge is not part of a cell. Cell names are positional, "
+                "not semantic: verify effects after clicking and re-check when the layout "
+                "changes."
+            ),
+        }
 
     def screenshot(
         self,
@@ -1873,6 +2089,132 @@ def _find_display(displays: list[dict[str, Any]], name: str) -> dict[str, Any]:
             details={"display_name": name},
         )
     return display
+
+
+def _validate_ocr_lang(lang: str | None) -> None:
+    if lang is None:
+        return
+    if not isinstance(lang, str) or not re.fullmatch(r"[A-Za-z0-9_+-]{1,16}", lang):
+        raise InteractionError(
+            "invalid_ocr_lang",
+            "The OCR language must be a short tesseract language code such as 'eng' or 'deu+eng'.",
+            details={"lang": lang},
+        )
+
+
+def _parse_tesseract_tsv(
+    tsv: str,
+    *,
+    pixel_ratio: float,
+    origin_x: int,
+    origin_y: int,
+    min_confidence: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Parse tesseract TSV into space-aware word and line tokens in logical coordinates."""
+    words: list[dict[str, Any]] = []
+    line_groups: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
+    for row in tsv.splitlines():
+        fields = row.split("\t")
+        if len(fields) != 12 or fields[0] != "5":
+            continue
+        try:
+            left, top, width, height = (int(fields[column]) for column in (6, 7, 8, 9))
+            confidence = float(fields[10])
+        except ValueError:
+            continue
+        text = fields[11].strip()
+        if not text or confidence < 0 or confidence < min_confidence:
+            continue
+        box_x = left / pixel_ratio
+        box_y = top / pixel_ratio
+        box_width = width / pixel_ratio
+        box_height = height / pixel_ratio
+        center_local = {"x": box_x + box_width / 2, "y": box_y + box_height / 2}
+        word: dict[str, Any] = {
+            "text": text,
+            "confidence": round(confidence, 2),
+            "box": {
+                "x": box_x,
+                "y": box_y,
+                "width": box_width,
+                "height": box_height,
+                "coordinate_space": "region-local-logical-pixels",
+            },
+            "center_region_local": center_local,
+            "center_desktop": {
+                "x": origin_x + center_local["x"],
+                "y": origin_y + center_local["y"],
+            },
+        }
+        words.append(word)
+        key = (int(fields[2]), int(fields[3]), int(fields[4]))
+        line_groups.setdefault(key, []).append(word)
+
+    lines: list[dict[str, Any]] = []
+    for group_words in line_groups.values():
+        group_words.sort(key=lambda word: word["box"]["x"])
+        left = min(word["box"]["x"] for word in group_words)
+        top = min(word["box"]["y"] for word in group_words)
+        right = max(word["box"]["x"] + word["box"]["width"] for word in group_words)
+        bottom = max(word["box"]["y"] + word["box"]["height"] for word in group_words)
+        center_local = {"x": left + (right - left) / 2, "y": top + (bottom - top) / 2}
+        lines.append(
+            {
+                "text": " ".join(word["text"] for word in group_words),
+                "confidence": round(min(word["confidence"] for word in group_words), 2),
+                "box": {
+                    "x": left,
+                    "y": top,
+                    "width": right - left,
+                    "height": bottom - top,
+                    "coordinate_space": "region-local-logical-pixels",
+                },
+                "center_region_local": center_local,
+                "center_desktop": {
+                    "x": origin_x + center_local["x"],
+                    "y": origin_y + center_local["y"],
+                },
+            }
+        )
+    lines.sort(key=lambda line: (line["box"]["y"], line["box"]["x"]))
+    return words, lines
+
+
+def _parse_grid_cell(
+    cell: str,
+    cell_width: int,
+    cell_height: int,
+    region_width: int,
+    region_height: int,
+) -> tuple[int, int]:
+    """Return the region-local center point of one grid cell.
+
+    Accepts both the displayed cell name ('r2,c5') and the bare address ('2,5').
+    """
+    match = re.fullmatch(r"(?:r(\d+)|(\d+))\s*,\s*(?:c(\d+)|(\d+))", cell or "")
+    if match is None:
+        raise InteractionError(
+            "invalid_region_cell",
+            "A grid cell must be addressed as 'row,col' or 'rrow,ccol' "
+            "(for example '2,5' or 'r2,c5').",
+            details={"cell": cell},
+        )
+    row_text = match.group(1) or match.group(2) or ""
+    col_text = match.group(3) or match.group(4) or ""
+    row, col = int(row_text), int(col_text)
+    cols = region_width // cell_width
+    rows = region_height // cell_height
+    if not (0 <= row < rows and 0 <= col < cols) or cols < 1 or rows < 1:
+        raise InteractionError(
+            "region_coordinate_out_of_bounds",
+            "The grid cell must lie inside the region for the given cell size.",
+            details={
+                "cell": cell,
+                "grid": {"rows": rows, "cols": cols},
+                "cell_size": {"width": cell_width, "height": cell_height},
+            },
+        )
+    return col * cell_width + cell_width // 2, row * cell_height + cell_height // 2
 
 
 def _validate_region_point(region_id: str, width: int, height: int, x: int, y: int) -> None:
