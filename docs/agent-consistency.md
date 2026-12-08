@@ -119,6 +119,17 @@ reflects key delivery beyond what receipts already state.
   making `observe` return a ready `region suggestion` (window-anchored, one
   call to accept) rather than forcing it.
 
+### Candidate: bounded region-change wait
+
+The doc audit (2026-12-08) surfaced one more consistency primitive that needs
+only reliable screenshot evidence: a bounded wait on a region's *content*
+(`region wait REGION_ID --until-changed --timeout`), polling the capture's
+`content_sha256`. It gives agents a typed readiness predicate — "wait until
+this dialog actually changed" — that `window wait` cannot express, and pairs
+naturally with P2's settle evidence. Bounds and last-observation-on-timeout
+follow the existing wait-operation conventions; polled captures must reuse the
+helper and respect downscaling so the cost stays low.
+
 ## Sequencing
 
 P4 (docs/instructions) and P1 are the highest consistency value for the least
