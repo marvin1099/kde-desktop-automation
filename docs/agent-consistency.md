@@ -1,5 +1,8 @@
 # Agent consistency: consolidated plan
 
+Status (2026-12-08): **Phases 1–5 are implemented**; Phase 6 remains a separate
+project. See the phase headings below for what shipped.
+
 Observed MCP sessions show two recurring failure classes for AI agents driving
 desktops with this toolkit:
 
@@ -24,7 +27,7 @@ single prioritized plan; the conventions in
 [`automation-roadmap.md`](automation-roadmap.md) and
 [`interface.md`](interface.md) still apply to every item.
 
-## Phase 1 — Dynamic (window-anchored) regions
+## Phase 1 — Dynamic (window-anchored) regions *(implemented: `region create-window`, `region rebind`, `kde_region_create_window`, `kde_region_rebind`)*
 
 Today a region is a static rectangle on a named output. Add an anchored form:
 
@@ -57,7 +60,7 @@ Why this is the core phase: it makes freshness structural (the single biggest
 over-correction fix), gives agents a one-step anchor from data they already
 have (a window ID), and generalizes to panels, icons, and nested viewers.
 
-## Phase 2 — Post-action evidence: settle and region-change waits
+## Phase 2 — Post-action evidence: settle and region-change waits *(implemented: `settle_seconds` on pointer actions, `kde_region_wait` / `region wait`)*
 
 - `settle_seconds` (bounded, 0–5, default 0 = unchanged behavior) on the
   pointer actions where "did it land?" matters most: `input click-at`,
@@ -76,7 +79,7 @@ have (a window ID), and generalizes to panels, icons, and nested viewers.
 Keyboard actions get neither: no readback meaningfully reflects key delivery
 beyond what receipts already state.
 
-## Phase 3 — Context-cheap captures
+## Phase 3 — Context-cheap captures *(implemented: `max_width` downscaling, exact `frame_mapping` on shadow-free window captures)*
 
 - `max_width` on the native screenshot helper (QImage smooth scaling — no new
   Python image dependency) and on the MCP-embedded captures
@@ -90,7 +93,7 @@ beyond what receipts already state.
   the effective resize/crop so coordinate math stays exact; report original
   and effective dimensions.
 
-## Phase 4 — Guidance that changes agent behavior
+## Phase 4 — Guidance that changes agent behavior *(implemented in the server instructions and `usage.md`; the observe region-suggestion fallback stays available as a future lever)*
 
 - Reorder the MCP instructions: regions and anchoring first, raw global
   coordinates second; explicit rule: **never iterate blind coordinate nudges —
@@ -100,7 +103,7 @@ beyond what receipts already state.
 - Adoption fallback if agents still skip regions: `observe` returns a ready
   one-call **region suggestion** (window-anchored) rather than forcing it.
 
-## Phase 5 — Launch by desktop-entry ID
+## Phase 5 — Launch by desktop-entry ID *(implemented: `session launch-entry`, `kde_session_launch_entry`)*
 
 `session launch` requires a raw argv; agents usually have a desktop entry.
 Add a typed launch-by-entry-ID operation (resolution via the desktop entry
@@ -109,6 +112,8 @@ that a future launcher should prefer validated desktop-entry IDs. Keep raw
 argv available for explicit cases.
 
 ## Phase 6 — Visible desktop-extension output (largest, independent)
+
+Status: not implemented; scheduled as its own project.
 
 The best-specified unimplemented roadmap item: typed create/remove of one
 extra **visible** output attached to the explicitly selected `user-desktop`,

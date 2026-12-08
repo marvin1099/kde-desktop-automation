@@ -485,7 +485,8 @@ def create_mcp_server(
         args: Annotated[
             list[Annotated[str, Field(min_length=1, max_length=4096)]],
             Field(max_length=64),
-        ] | None = None,
+        ]
+        | None = None,
     ) -> CallToolResult:
         """Launch a desktop entry by ID with optional arguments inside a private session."""
         return _invoke(
