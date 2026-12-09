@@ -724,6 +724,14 @@ IDs. Input remains best-effort and must be independently verified.
 - Private session lifecycle requires Linux `pidfd` process-control support.
   If unavailable, session creation fails closed rather than falling back to
   race-prone PID signalling.
+- Screen-level captures (`screenshot`, `observe`, region `observe`/`ocr`/`wait`,
+  and the settle screenshots) are **black while the display is asleep** (dpms
+  off): the compositor has no lit frame. Window captures
+  (`window screenshot`, `window active`) read the window's own buffer and work
+  regardless. Captures that come out nearly uniform carry a
+  `uniformity_hint` so agents do not silently OCR darkness. Wake the display
+  with `kscreen-doctor --dpms on`; note that synthesized input (fake input,
+  `SimulateUserActivity`) does not count as user activity for dpms.
 - Timed private sessions use a separate lease-monitor process so expiry remains
   active after the creating CLI or MCP request exits. The six-hour default can
   be overridden at creation; `-1` explicitly disables automatic expiry.

@@ -310,6 +310,14 @@ def _capture_screenshot(
         "capture_sequence": _next_capture_sequence(),
         "content_sha256": hashlib.sha256(content).hexdigest(),
     }
+    # A real desktop frame compresses far above this; a near-blank one (display
+    # asleep, occluded content, or an empty capture) compresses to a few KiB.
+    if len(content) < max(4096, width * height // 100):
+        capture["uniformity_hint"] = (
+            "The capture is nearly uniform (possibly blank). Screen-level captures are "
+            "black while the display is asleep (dpms off); window captures work regardless. "
+            f"The PNG compressed to {len(content)} bytes for {width}x{height} pixels."
+        )
     for metadata_key in ("original_width", "original_height", "max_width", "include_shadow"):
         if metadata_key in metadata:
             capture[metadata_key] = metadata[metadata_key]

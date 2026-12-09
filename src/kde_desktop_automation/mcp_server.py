@@ -116,6 +116,10 @@ Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 cursors inside nested viewers can desync from the real pointer reported by
 `kde_pointer_position`. `kde_desktop_observe` includes `session_lease` with a
 private session's remaining auto-stop time; extend it with `kde_session_extend`.
+Screen-level captures are black while the display is asleep (dpms off); window
+captures (`kde_screenshot_window`) work regardless - a nearly uniform capture
+carries a `uniformity_hint`. Wake the display with `kscreen-doctor --dpms on`;
+synthesized input does not count as activity.
 
 `kde_desktop_observe` returns a fresh window/display/pointer snapshot and the
 screenshot image. Screenshot-pixel mapping is explicit when a single display is

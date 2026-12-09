@@ -278,6 +278,35 @@ def test_capture_reports_freshness_metadata_for_stale_frame_detection(
     assert datetime.now(UTC).replace(tzinfo=captured_at.tzinfo) - captured_at < timedelta(minutes=1)
 
 
+def test_capture_flags_nearly_uniform_output_as_possible_blank(tmp_path, monkeypatch) -> None:
+    output = tmp_path / "blank.png"
+
+    def fake_run(argv, *, env, timeout):
+        Path(argv[-1]).write_bytes(_png_image(1024, 688))
+        return CommandResult(tuple(argv), 0, '{"width": 1024, "height": 688, "scale": 1.0}', "")
+
+    monkeypatch.setattr(screenshots, "run_command", fake_run)
+
+    result = screenshots.capture_fullscreen(output, env={})
+
+    assert "uniformity_hint" in result
+    assert "asleep" in result["uniformity_hint"]
+
+    # A real desktop frame is far larger than the threshold and is not flagged.
+    def large_fake_run(argv, *, env, timeout):
+        rows = b"".join(
+            b"\x00" + bytes((j * 7 + i * 13) % 251 for j in range(1024 * 4)) for i in range(688)
+        )
+        Path(argv[-1]).write_bytes(_png_image(1024, 688, compressed_data=zlib.compress(rows)))
+        return CommandResult(tuple(argv), 0, '{"width": 1024, "height": 688, "scale": 1.0}', "")
+
+    monkeypatch.setattr(screenshots, "run_command", large_fake_run)
+
+    large = screenshots.capture_fullscreen(output, env={}, overwrite=True)
+
+    assert "uniformity_hint" not in large
+
+
 def test_capture_passes_max_width_and_reports_original_dimensions(tmp_path, monkeypatch) -> None:
     output = tmp_path / "downscaled.png"
 
