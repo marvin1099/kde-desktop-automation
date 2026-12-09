@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -693,11 +694,74 @@ class UserDesktopBackend:
         capture = capture_fullscreen(
             output, env=self.environ, overwrite=overwrite, max_width=max_width
         )
+        capture = self._recapture_if_display_asleep(
+            capture,
+            lambda: capture_fullscreen(
+                output, env=self.environ, overwrite=True, max_width=max_width
+            ),
+        )
         return capture | {
             "target": {"kind": "user-desktop"},
             "coordinate_space": "screenshot-pixels",
             "note": (
                 "Compare screenshot pixels with live window geometry before coordinate actions."
+            ),
+        }
+
+    def _dpms_states(self) -> dict[str, str] | None:
+        """Return per-output dpms states via kscreen-doctor, or None when unavailable."""
+        if shutil.which("kscreen-doctor") is None:
+            return None
+        try:
+            result = run_command(
+                ["kscreen-doctor", "--dpms", "show"],
+                env=self.environ,
+                timeout=5.0,
+            )
+        except InteractionError:
+            return None
+        states = dict(re.findall(r"dpms mode for screen (\S+): (\S+)", result.stdout))
+        return states or None
+
+    def _wake_display(self) -> bool:
+        """Turn every output's dpms on; returns whether the request was accepted."""
+        if shutil.which("kscreen-doctor") is None:
+            return False
+        try:
+            result = run_command(
+                ["kscreen-doctor", "--dpms", "on"],
+                env=self.environ,
+                timeout=5.0,
+            )
+        except InteractionError:
+            return False
+        return result.returncode == 0
+
+    def _recapture_if_display_asleep(
+        self,
+        capture: dict[str, Any],
+        recapture: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Wake the display and recapture once when a capture looks nearly uniform.
+
+        Screen-level captures can come back nearly uniform when the display has
+        gone to sleep after idle; window captures are unaffected. Waking is
+        user-visible, so it only happens after the blank capture is observed.
+        """
+        if "uniformity_hint" not in capture:
+            return capture
+        states = self._dpms_states()
+        if not states or all(state == "on" for state in states.values()):
+            return capture
+        if not self._wake_display():
+            return capture
+        time.sleep(0.8)
+        recaptured = recapture()
+        return recaptured | {
+            "dpms_woken": True,
+            "note": (
+                "The first capture came back nearly uniform while the display was asleep; "
+                "the display was woken (dpms on) and the capture was taken again."
             ),
         }
 
@@ -721,6 +785,19 @@ class UserDesktopBackend:
             env=self.environ,
             overwrite=overwrite,
             max_width=max_width,
+        )
+        capture = self._recapture_if_display_asleep(
+            capture,
+            lambda: capture_area(
+                output,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                env=self.environ,
+                overwrite=True,
+                max_width=max_width,
+            ),
         )
         return capture | {
             "target": {"kind": "user-desktop"},
