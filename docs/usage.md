@@ -211,9 +211,11 @@ hash differs from the initial frame — a bounded "wait until this actually
 changed" predicate for menus and dialogs.
 
 `region ocr REGION_ID [--lang]` runs **space-aware OCR** over a fresh
-downscaled capture of the region: tesseract's TSV output yields word *and*
+capture of the region: tesseract's TSV output yields word *and*
 line tokens, each with its box, region-local center, and desktop coordinate —
-never a bare text dump. Tokens are advisory coordinates, not actionable
+never a bare text dump. The capture defaults to **native resolution**
+(downscaling starves tesseract on small UI text; the token result is small
+JSON either way). Tokens are advisory coordinates, not actionable
 controls: click them via the returned coordinates and verify with
 `settle_seconds` or `kde_region_wait`. Confidence is reported per token and
 filtered by `--min-confidence`; requires `tesseract` on PATH.

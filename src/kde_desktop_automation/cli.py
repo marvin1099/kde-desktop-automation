@@ -335,8 +335,12 @@ def ocr_region(
     min_confidence: float = typer.Option(
         40.0, "--min-confidence", min=0.0, max=100.0, help="Drop tokens below this confidence."
     ),
-    max_width: int = typer.Option(
-        1024, "--max-width", min=128, max=7680, help="Capture width for the OCR pass."
+    max_width: int | None = typer.Option(
+        None,
+        "--max-width",
+        min=128,
+        max=7680,
+        help="Downscale the capture (not recommended: OCR needs resolution).",
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:

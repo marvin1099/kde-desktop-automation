@@ -1350,6 +1350,34 @@ def test_window_anchored_region_supports_subrects_and_clamps_resizes(tmp_path) -
     assert error.value.code == "stale_region"
 
 
+def test_window_anchored_region_accepts_fractional_live_geometry(tmp_path) -> None:
+    backend = FakeUserDesktop()
+    fractional = _anchored_window("w-frac", 0, 0)
+    fractional["geometry"] = {
+        "x": 508.4848484848485,
+        "y": 229.27272727272728,
+        "width": 1528.0,
+        "height": 1026.757575757576,
+        "coordinate_space": "logical-desktop-pixels",
+    }
+    backend.window_records["w-frac"] = fractional
+    operations = DesktopOperations(
+        "user-desktop",
+        user_desktop=backend,  # type: ignore[arg-type]
+        region_store=RegionStore(tmp_path / "regions"),
+    )
+
+    region = operations.region_create_window("w-frac")
+
+    assert region["desktop_geometry"] == {
+        "x": 508,
+        "y": 229,
+        "width": 1528,
+        "height": 1027,
+        "coordinate_space": "logical-desktop-pixels",
+    }
+
+
 def test_region_store_roundtrips_both_region_kinds(tmp_path) -> None:
     store = RegionStore(tmp_path / "regions")
     output_region = store.create(

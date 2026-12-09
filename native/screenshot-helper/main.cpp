@@ -133,6 +133,7 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
             reportError(QStringLiteral("Unknown screenshot option: %1").arg(option));
             return false;
         }
+        index += 2;
     }
 
     if (request->output.isEmpty()) {

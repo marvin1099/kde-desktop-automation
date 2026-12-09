@@ -1208,7 +1208,11 @@ class DesktopOperations:
         min_confidence: float = 40.0,
         max_width: int | None = None,
     ) -> dict[str, Any]:
-        """Run space-aware OCR over a fresh region capture; tokens are advisory coordinates."""
+        """Run space-aware OCR over a fresh region capture; tokens are advisory coordinates.
+
+        The capture defaults to native resolution: downscaling starves tesseract on
+        small UI text (tokens are small JSON, so context does not motivate it).
+        """
         _validate_ocr_lang(lang)
         if (
             isinstance(min_confidence, bool)
@@ -2236,20 +2240,37 @@ def _validate_region_point(region_id: str, width: int, height: int, x: int, y: i
 
 
 def _window_frame_geometry(window: dict[str, Any]) -> dict[str, int]:
+    """Return the anchor window's frame as integer logical pixels.
+
+    Live KWin reports fractional frames (its D-Bus basis may carry scaled
+    fractions); private sessions report integers. Both are accepted and
+    rounded.
+    """
     geometry = window.get("geometry")
     if (
         not isinstance(geometry, dict)
         or geometry.get("coordinate_space") != "logical-desktop-pixels"
-        or any(type(geometry.get(field)) is not int for field in ("x", "y", "width", "height"))
-        or geometry["width"] < 1
-        or geometry["height"] < 1
     ):
         raise InteractionError(
             "invalid_backend_data",
             "The anchor window has no usable logical-desktop frame geometry.",
             details={"window_id": window.get("window_id") if isinstance(window, dict) else None},
         )
-    return {field: geometry[field] for field in ("x", "y", "width", "height")}
+    values = [geometry.get(field) for field in ("x", "y", "width", "height")]
+    if not all(_is_finite_number(value) for value in values):
+        raise InteractionError(
+            "invalid_backend_data",
+            "The anchor window has no usable logical-desktop frame geometry.",
+            details={"window_id": window.get("window_id") if isinstance(window, dict) else None},
+        )
+    x, y, width, height = (int(round(float(cast("int | float", value)))) for value in values)
+    if width < 1 or height < 1:
+        raise InteractionError(
+            "invalid_backend_data",
+            "The anchor window frame rounds to an empty rectangle.",
+            details={"window_id": window.get("window_id")},
+        )
+    return {"x": x, "y": y, "width": width, "height": height}
 
 
 def _windows_intersecting_region(

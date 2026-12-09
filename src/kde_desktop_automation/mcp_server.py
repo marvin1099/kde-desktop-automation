@@ -1272,9 +1272,13 @@ def create_mcp_server(
         region_id: RegionId,
         lang: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9_+-]{1,16}$")] = None,
         min_confidence: Annotated[float, Field(ge=0.0, le=100.0)] = 40.0,
-        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
+        max_width: Annotated[int | None, Field(strict=True, ge=128, le=7680)] = None,
     ) -> CallToolResult:
-        """Run space-aware OCR over the region and return positioned text tokens."""
+        """Run space-aware OCR over the region and return positioned text tokens.
+
+        Captures at native resolution by default: downscaling starves tesseract on
+        small UI text, and the token result is small JSON either way.
+        """
         return await _invoke_in_worker(
             lambda: desktop_operations(session).region_ocr(
                 region_id,
