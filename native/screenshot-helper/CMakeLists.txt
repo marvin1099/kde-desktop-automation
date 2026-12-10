@@ -3,11 +3,16 @@ project(kde_desktop_screenshot LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core DBus Gui Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core DBus Gui)
+find_package(LayerShellQt 6 QUIET)
 
 add_executable(kde-desktop-screenshot main.cpp)
 target_compile_features(kde-desktop-screenshot PRIVATE cxx_std_17)
-target_link_libraries(kde-desktop-screenshot PRIVATE Qt6::Core Qt6::DBus Qt6::Gui Qt6::Widgets)
+target_link_libraries(kde-desktop-screenshot PRIVATE Qt6::Core Qt6::DBus Qt6::Gui)
+if(TARGET LayerShellQt::Interface)
+    target_link_libraries(kde-desktop-screenshot PRIVATE LayerShellQt::Interface)
+    target_compile_definitions(kde-desktop-screenshot PRIVATE HAVE_LAYER_SHELL_QT)
+endif()
 target_compile_options(kde-desktop-screenshot PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(kde-desktop-screenshot-test-window test_window.cpp)

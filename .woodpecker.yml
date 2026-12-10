@@ -1,4 +1,13 @@
 steps:
+  native-screenshot-helper:
+    image: fedora:43
+    commands:
+      - dnf install -y cmake gcc-c++ make qt6-qtbase-devel layer-shell-qt-devel
+      - cmake -S native/screenshot-helper -B build/screenshot-helper
+      - cmake --build build/screenshot-helper --parallel 2
+    when:
+      - event: [push, pull_request, tag]
+
   checks:
     image: python:3.12-slim-bookworm
     commands:

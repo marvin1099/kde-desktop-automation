@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -285,10 +286,8 @@ class FakeUserDesktop:
         self.calls.append(
             ("screenshot_area", str(output), x, y, width, height, overwrite, max_width)
         )
-        if self.screenshot_payloads:
-            output.write_bytes(self.screenshot_payloads.pop(0))
-        else:
-            output.write_bytes(b"cropped")
+        payload = self.screenshot_payloads.pop(0) if self.screenshot_payloads else b"cropped"
+        output.write_bytes(payload)
         return {
             "target": {"kind": "user-desktop"},
             "path": str(output),
@@ -297,6 +296,7 @@ class FakeUserDesktop:
             "width": width,
             "height": height,
             "scale": 1.0,
+            "content_sha256": sha256(payload).hexdigest(),
         }
 
     def pointer_position(self):
@@ -1090,6 +1090,16 @@ def test_settle_evidence_and_bounds_and_region_wait(tmp_path, monkeypatch) -> No
     waited = operations.region_wait(region["region_id"], timeout=5.0)
 
     assert waited["changed"] is True
+    backend.calls.clear()
+    backend.screenshot_payloads = [b"new frame"]
+    baseline = waited["observation"]["wait_baseline"] | {"max_width": 128}
+    waited_again = operations.region_wait(region["region_id"], timeout=5.0, baseline=baseline)
+    assert waited_again["changed"] is True
+    assert waited_again["initial_sha256"] == waited["last_sha256"]
+    assert waited_again["observation"]["screenshot"]["path"] is None
+    captures = [call for call in backend.calls if call[0] == "screenshot_area"]
+    assert len(captures) == 1
+    assert captures[0][-1] == 128
     assert waited["initial_sha256"] != waited["changed_sha256"]
 
     # Constant content times out with the last hash reported.
@@ -1097,6 +1107,10 @@ def test_settle_evidence_and_bounds_and_region_wait(tmp_path, monkeypatch) -> No
 
     assert waited_out["changed"] is False
     assert waited_out["last_sha256"] == waited_out["initial_sha256"]
+
+    with pytest.raises(InteractionError) as error:
+        operations.region_wait(region["region_id"], baseline=baseline | {"region_id": "other"})
+    assert error.value.code == "invalid_region_baseline"
 
     with pytest.raises(InteractionError) as error:
         operations.region_wait(region["region_id"], timeout=90.0)
@@ -1437,7 +1451,13 @@ def test_region_grid_and_cell_click_address_uniform_uis(tmp_path) -> None:
     assert grid["cells"][0]["cell"] == "r0,c0"
     assert grid["cells"][0]["center_desktop"] == {"x": 150, "y": 100}
     assert grid["cells"][-1]["center_desktop"] == {"x": 450, "y": 300}
-    assert "capture" in grid
+    assert "capture" not in grid
+    assert grid["cells_enumerated"] is True
+    compact = operations.region_grid(region["region_id"], cell_width=1, cell_height=1)
+    assert compact["cell_count"] == 120_000
+    assert compact["cells_enumerated"] is False
+    assert compact["cells"] == []
+    assert not any(call[0] == "screenshot_area" for call in backend.calls)
 
     with pytest.raises(InteractionError) as error:
         operations.region_grid(region["region_id"], cell_width=500, cell_height=100)

@@ -278,33 +278,63 @@ def test_capture_reports_freshness_metadata_for_stale_frame_detection(
     assert datetime.now(UTC).replace(tzinfo=captured_at.tzinfo) - captured_at < timedelta(minutes=1)
 
 
-def test_capture_flags_nearly_uniform_output_as_possible_blank(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("source_flags", "allow_dpms", "expected_calls", "expected_actions"),
+    [
+        ([False], True, ["capture-workspace"], []),
+        (
+            [True, False],
+            True,
+            ["capture-workspace", "test-window", "capture-workspace"],
+            ["test-window"],
+        ),
+        (
+            [True, True],
+            False,
+            ["capture-workspace", "test-window", "capture-workspace"],
+            ["test-window"],
+        ),
+        (
+            [True, True, False],
+            True,
+            ["capture-workspace", "test-window", "capture-workspace", "dpms", "capture-workspace"],
+            ["test-window", "dpms-on"],
+        ),
+    ],
+)
+def test_capture_recovers_only_zero_filled_frames(
+    tmp_path, monkeypatch, source_flags, allow_dpms, expected_calls, expected_actions
+) -> None:
     output = tmp_path / "blank.png"
+    selected_env = {"WAYLAND_DISPLAY": "private-wayland", "DBUS_SESSION_BUS_ADDRESS": "private"}
+    frames = iter(source_flags)
+    calls = []
 
     def fake_run(argv, *, env, timeout):
-        Path(argv[-1]).write_bytes(_png_image(1024, 688))
-        return CommandResult(tuple(argv), 0, '{"width": 1024, "height": 688, "scale": 1.0}', "")
+        assert env == selected_env
+        assert not output.exists()
+        calls.append(argv[1])
+        if argv[1] == "test-window":
+            return CommandResult(tuple(argv), 0, "", "")
+        Path(argv[-1]).write_bytes(_png_image(10, 10))
+        metadata = json.dumps(
+            {"width": 10, "height": 10, "scale": 1.0, "source_all_zero": next(frames)}
+        )
+        return CommandResult(tuple(argv), 0, metadata, "")
+
+    def wake():
+        calls.append("dpms")
+        return True
 
     monkeypatch.setattr(screenshots, "run_command", fake_run)
-
-    result = screenshots.capture_fullscreen(output, env={})
-
-    assert "uniformity_hint" in result
-    assert "asleep" in result["uniformity_hint"]
-
-    # A real desktop frame is far larger than the threshold and is not flagged.
-    def large_fake_run(argv, *, env, timeout):
-        rows = b"".join(
-            b"\x00" + bytes((j * 7 + i * 13) % 251 for j in range(1024 * 4)) for i in range(688)
-        )
-        Path(argv[-1]).write_bytes(_png_image(1024, 688, compressed_data=zlib.compress(rows)))
-        return CommandResult(tuple(argv), 0, '{"width": 1024, "height": 688, "scale": 1.0}', "")
-
-    monkeypatch.setattr(screenshots, "run_command", large_fake_run)
-
-    large = screenshots.capture_fullscreen(output, env={}, overwrite=True)
-
-    assert "uniformity_hint" not in large
+    monkeypatch.setattr(screenshots.time, "sleep", lambda seconds: None)
+    result = screenshots.capture_fullscreen(
+        output, env=selected_env, wake_display=wake if allow_dpms else None
+    )
+    assert calls == expected_calls
+    assert result.get("wakeup", []) == expected_actions
+    assert result["source_all_zero"] is source_flags[-1]
+    assert ("uniformity_hint" in result) is source_flags[-1]
 
 
 def test_capture_passes_max_width_and_reports_original_dimensions(tmp_path, monkeypatch) -> None:
@@ -323,7 +353,9 @@ def test_capture_passes_max_width_and_reports_original_dimensions(tmp_path, monk
 
     monkeypatch.setattr(screenshots, "run_command", fake_run)
 
-    result = screenshots.capture_fullscreen(output, env={}, max_width=512)
+    result = screenshots.capture_fullscreen(
+        output, env={}, max_width=512, expected_size=(1024, 576)
+    )
 
     assert result["width"] == 256
     assert result["original_width"] == 1024

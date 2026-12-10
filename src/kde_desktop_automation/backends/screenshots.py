@@ -8,8 +8,9 @@ import stat
 import struct
 import tempfile
 import threading
+import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +55,7 @@ def capture_fullscreen(
     overwrite: bool = False,
     expected_size: tuple[int, int] | None = None,
     max_width: int | None = None,
+    wake_display: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     return _capture_screenshot(
         output,
@@ -62,6 +64,7 @@ def capture_fullscreen(
         expected_size=expected_size,
         mode="workspace",
         max_width=max_width,
+        wake_display=wake_display,
     )
 
 
@@ -97,6 +100,7 @@ def capture_area(
     env: Mapping[str, str],
     overwrite: bool = False,
     max_width: int | None = None,
+    wake_display: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Capture one logical-desktop rectangle through the authorized Screenshot2 helper."""
     return _capture_screenshot(
@@ -107,6 +111,7 @@ def capture_area(
         mode="area",
         area=(x, y, width, height),
         max_width=max_width,
+        wake_display=wake_display,
     )
 
 
@@ -121,6 +126,7 @@ def _capture_screenshot(
     area: tuple[int, int, int, int] | None = None,
     include_shadow: bool = True,
     max_width: int | None = None,
+    wake_display: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     helper_status = screenshot_helper_status(env)
     if helper_status["available"] is not True:
@@ -244,57 +250,73 @@ def _capture_screenshot(
                 )
             )
         command.extend(("--output", str(temporary)))
-        result = run_command(
-            command,
-            env=env,
-            timeout=_SCREENSHOT_TIMEOUT_SECONDS,
-        )
-        require_success(result)
-        width, height = _read_png_dimensions(temporary)
-        metadata = _parse_helper_metadata(result.stdout, mode=mode)
-        if (width, height) != (metadata["width"], metadata["height"]):
-            raise InteractionError(
-                "screenshot_metadata_mismatch",
-                "The Screenshot2 helper metadata did not match the captured PNG dimensions.",
-                details={
-                    "metadata": {"width": metadata["width"], "height": metadata["height"]},
-                    "png": {"width": width, "height": height},
-                },
+
+        def capture_frame() -> tuple[int, int, dict[str, Any]]:
+            result = run_command(command, env=env, timeout=_SCREENSHOT_TIMEOUT_SECONDS)
+            require_success(result)
+            image_width, image_height = _read_png_dimensions(temporary)
+            frame = _parse_helper_metadata(result.stdout, mode=mode)
+            if (image_width, image_height) != (frame["width"], frame["height"]):
+                raise InteractionError(
+                    "screenshot_metadata_mismatch",
+                    "The Screenshot2 helper metadata did not match the captured PNG dimensions.",
+                    details={
+                        "metadata": {"width": frame["width"], "height": frame["height"]},
+                        "png": {"width": image_width, "height": image_height},
+                    },
+                )
+            if mode == "window" and frame.get("window_id") not in (None, window_id):
+                raise InteractionError(
+                    "screenshot_target_mismatch",
+                    "KWin Screenshot2 returned a different window than the requested UUID.",
+                    details={
+                        "requested_window_id": window_id,
+                        "captured_window_id": frame["window_id"],
+                    },
+                )
+            source_size = (
+                frame.get("original_width", image_width),
+                frame.get("original_height", image_height),
             )
-        if mode == "window" and metadata.get("window_id") not in (None, window_id):
-            raise InteractionError(
-                "screenshot_target_mismatch",
-                "KWin Screenshot2 returned a different window than the requested UUID.",
-                details={
-                    "requested_window_id": window_id,
-                    "captured_window_id": metadata["window_id"],
-                },
-            )
-        if expected_size is not None and (width, height) != expected_size:
-            raise InteractionError(
-                "screenshot_target_mismatch",
-                "Screenshot dimensions did not match the private virtual output.",
-                details={
-                    "expected": {"width": expected_size[0], "height": expected_size[1]},
-                    "actual": {"width": width, "height": height},
-                },
-            )
+            if expected_size is not None and source_size != expected_size:
+                raise InteractionError(
+                    "screenshot_target_mismatch",
+                    "Screenshot dimensions did not match the private virtual output.",
+                    details={
+                        "expected": {"width": expected_size[0], "height": expected_size[1]},
+                        "actual": {"width": source_size[0], "height": source_size[1]},
+                    },
+                )
+            return image_width, image_height, frame
+
+        width, height, metadata = capture_frame()
+        wake_actions: list[str] = []
+        if metadata.get("source_all_zero") is True:
+            if _run_repaint_probe(helper, env):
+                wake_actions.append("test-window")
+            width, height, metadata = capture_frame()
+            if (
+                metadata.get("source_all_zero") is True
+                and wake_display is not None
+                and wake_display()
+            ):
+                wake_actions.append("dpms-on")
+                time.sleep(0.8)
+                width, height, metadata = capture_frame()
         temporary.chmod(0o600)
+        content = temporary.read_bytes()
         _install_screenshot(temporary, destination, overwrite=overwrite)
+    except OSError as exc:
+        raise InteractionError(
+            "screenshot_unreadable",
+            "The captured screenshot could not be prepared for delivery.",
+            details={"path": str(destination), "reason": str(exc)},
+        ) from exc
     finally:
         with suppress(OSError):
             temporary.unlink(missing_ok=True)
             # The validated destination has already been installed atomically;
             # a leftover hidden temp is safer than reporting a false failure.
-
-    try:
-        content = destination.read_bytes()
-    except OSError as exc:
-        raise InteractionError(
-            "screenshot_unreadable",
-            "The captured screenshot could not be read to compute freshness metadata.",
-            details={"path": str(destination), "reason": str(exc)},
-        ) from exc
 
     capture = {
         "path": str(destination),
@@ -310,14 +332,14 @@ def _capture_screenshot(
         "capture_sequence": _next_capture_sequence(),
         "content_sha256": hashlib.sha256(content).hexdigest(),
     }
-    # A real desktop frame compresses far above this; a near-blank one (display
-    # asleep, occluded content, or an empty capture) compresses to a few KiB.
-    if len(content) < max(4096, width * height // 100):
+    if "source_all_zero" in metadata:
+        capture["source_all_zero"] = metadata["source_all_zero"]
+    if metadata.get("source_all_zero") is True:
         capture["uniformity_hint"] = (
-            "The capture is nearly uniform (possibly blank). Screen-level captures are "
-            "black while the display is asleep (dpms off); window captures work regardless. "
-            f"The PNG compressed to {len(content)} bytes for {width}x{height} pixels."
+            "KWin returned a completely zero-filled source buffer after recovery."
         )
+    if wake_actions:
+        capture["wakeup"] = wake_actions
     for metadata_key in ("original_width", "original_height", "max_width", "include_shadow"):
         if metadata_key in metadata:
             capture[metadata_key] = metadata[metadata_key]
@@ -342,6 +364,14 @@ def _capture_screenshot(
             ),
         }
     return capture
+
+
+def _run_repaint_probe(helper: str, env: Mapping[str, str]) -> bool:
+    try:
+        result = run_command([helper, "test-window", "--duration", "600"], env=env, timeout=3.0)
+    except InteractionError:
+        return False
+    return result.returncode == 0
 
 
 def _parse_helper_metadata(
@@ -418,6 +448,13 @@ def _parse_helper_metadata(
         extra["max_width"] = metadata["max_width"]
     if metadata.get("include_shadow") is False:
         extra["include_shadow"] = False
+    if mode != "window" and "source_all_zero" in metadata:
+        if type(metadata["source_all_zero"]) is not bool:
+            raise InteractionError(
+                "screenshot_metadata_invalid",
+                "The helper returned an invalid source_all_zero flag.",
+            )
+        extra["source_all_zero"] = metadata["source_all_zero"]
     return {"width": width, "height": height, "scale": float(scale)} | extra
 
 

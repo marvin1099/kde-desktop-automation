@@ -14,8 +14,9 @@ drafts and publish them with the same notes after checking their assets.
 - Enable GitHub Actions on the mirror. The GitHub release workflow uses its
   built-in `GITHUB_TOKEN` with write permission only in the release job.
 - The Codeberg `.woodpecker.yml` and GitHub Actions workflows run tests, lint,
-  formatting, type checks, and a package build. Ordinary tests do not start a
-  private KWin compositor; those integration tests remain opt-in.
+  formatting, type checks, a package build, and a native screenshot-helper
+  build. Ordinary tests do not start a private KWin compositor; those
+  integration tests remain opt-in.
 
 ## Prepare a release
 

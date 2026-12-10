@@ -33,9 +33,9 @@ be selected explicitly.
   actions on the live desktop, with timed or explicit release.
 - Expose the same target-aware operations through an stdio MCP server.
 
-Capabilities vary by target and installed tools. There is no accessibility tree,
-OCR-based control discovery, or app-specific action API yet. See the
-[usage guide](docs/usage.md) for exact commands and limitations.
+Capabilities vary by target and installed tools. Region OCR can locate visible
+text when Tesseract is installed. There is no accessibility tree or app-specific
+action API yet. See the [usage guide](docs/usage.md) for commands and limitations.
 
 ## Requirements
 

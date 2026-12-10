@@ -8,7 +8,6 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from typing import Any, cast
@@ -945,6 +944,11 @@ class DesktopOperations:
             overwrite=overwrite,
             max_width=max_width,
         )
+        return self._region_observation(resolved, screenshot, max_width)
+
+    def _region_observation(
+        self, resolved: dict[str, Any], screenshot: dict[str, Any], max_width: int | None
+    ) -> dict[str, Any]:
         desktop_x = resolved["x"]
         desktop_y = resolved["y"]
         region_width = resolved["width"]
@@ -1018,6 +1022,11 @@ class DesktopOperations:
             "display_count": 1,
             "displays": [resolved["display"]],
             "screenshot": screenshot,
+            "wait_baseline": {
+                "region_id": public_region["region_id"],
+                "max_width": max_width,
+                "content_sha256": screenshot.get("content_sha256"),
+            },
             "screenshot_mapping": {
                 "status": "region_capture",
                 "screenshot_space": "screenshot-pixels",
@@ -1160,6 +1169,8 @@ class DesktopOperations:
         region_id: str,
         *,
         timeout: float = 10.0,
+        baseline: Mapping[str, Any] | None = None,
+        screenshot_output: Path | None = None,
     ) -> dict[str, Any]:
         """Wait until the region's captured content differs from its initial frame."""
         if not _is_finite_number(timeout) or timeout < 0.1 or timeout > 60.0:
@@ -1168,37 +1179,53 @@ class DesktopOperations:
                 "Region wait timeout must be between 0.1 and 60 seconds.",
                 details={"timeout_seconds": timeout},
             )
+        max_width = None
+        initial_sha = None
+        if baseline is not None:
+            initial_sha = baseline.get("content_sha256")
+            max_width = baseline.get("max_width")
+            if (
+                baseline.get("region_id") != region_id
+                or not isinstance(initial_sha, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", initial_sha)
+                or (
+                    max_width is not None
+                    and (type(max_width) is not int or not 1 <= max_width <= 7680)
+                )
+            ):
+                raise InteractionError(
+                    "invalid_region_baseline",
+                    "Pass the wait_baseline returned by an observation of this same region.",
+                )
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="kde-region-wait-") as temporary_dir:
-            capture_path = Path(temporary_dir) / "region.png"
-            initial_sha = self._region_capture_sha(region_id, capture_path)
+            capture_path = screenshot_output or Path(temporary_dir) / "region.png"
             while True:
+                resolved, capture = self._region_capture(
+                    region_id, capture_path, max_width=max_width
+                )
+                current_sha = capture["content_sha256"]
+                if initial_sha is None:
+                    initial_sha = current_sha
                 remaining = timeout - (time.monotonic() - started)
-                if remaining <= 0:
-                    return {
-                        "region_id": region_id,
-                        "changed": False,
-                        "initial_sha256": initial_sha,
-                        "last_sha256": initial_sha,
-                        "timeout_seconds": timeout,
-                        "waited_seconds": round(time.monotonic() - started, 3),
-                        "note": "The region content did not change before the timeout.",
-                    }
+                changed = current_sha != initial_sha and capture.get("source_all_zero") is not True
+                if changed or remaining <= 0.0:
+                    break
                 time.sleep(min(0.25, remaining))
-                current_sha = self._region_capture_sha(region_id, capture_path)
-                if current_sha != initial_sha:
-                    return {
-                        "region_id": region_id,
-                        "changed": True,
-                        "initial_sha256": initial_sha,
-                        "changed_sha256": current_sha,
-                        "timeout_seconds": timeout,
-                        "waited_seconds": round(time.monotonic() - started, 3),
-                    }
-
-    def _region_capture_sha(self, region_id: str, capture_path: Path) -> str:
-        self._region_capture(region_id, capture_path)
-        return sha256(capture_path.read_bytes()).hexdigest()
+            if screenshot_output is None:
+                capture = capture | {"path": None}
+            result = {
+                "region_id": region_id,
+                "changed": changed,
+                "initial_sha256": initial_sha,
+                "last_sha256": current_sha,
+                "timeout_seconds": timeout,
+                "waited_seconds": round(time.monotonic() - started, 3),
+                "observation": self._region_observation(resolved, capture, max_width),
+            }
+            if changed:
+                result["changed_sha256"] = current_sha
+            return result
 
     def region_ocr(
         self,
@@ -1291,7 +1318,6 @@ class DesktopOperations:
         *,
         cell_width: int,
         cell_height: int,
-        max_width: int | None = None,
     ) -> dict[str, Any]:
         """Tile the region into positional rectangle targets for uniform UIs."""
         if (
@@ -1321,9 +1347,12 @@ class DesktopOperations:
                     },
                 },
             )
+        cell_count = rows * cols
+        cells_enumerated = cell_count <= 256
         cells: list[dict[str, Any]] = []
-        for row in range(rows):
-            for col in range(cols):
+        if cells_enumerated:
+            for index in range(cell_count):
+                row, col = divmod(index, cols)
                 center_local_x = col * cell_width + cell_width // 2
                 center_local_y = row * cell_height + cell_height // 2
                 cells.append(
@@ -1345,22 +1374,14 @@ class DesktopOperations:
                         },
                     }
                 )
-        with tempfile.TemporaryDirectory(prefix="kde-region-grid-") as temporary_dir:
-            capture_path = Path(temporary_dir) / "region.png"
-            _, capture = self._region_capture(
-                region_id,
-                capture_path,
-                overwrite=True,
-                max_width=max_width,
-            )
         return {
             "region_id": region_id,
             "region": self._public_region(resolved),
             "cell": {"width": cell_width, "height": cell_height},
             "grid": {"rows": rows, "cols": cols},
-            "cell_count": len(cells),
+            "cell_count": cell_count,
             "cells": cells,
-            "capture": capture,
+            "cells_enumerated": cells_enumerated,
             "note": (
                 "Grid cells tile from the region's top-left corner; any remainder at the "
                 "right or bottom edge is not part of a cell. Cell names are positional, "

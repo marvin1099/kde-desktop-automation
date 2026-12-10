@@ -69,12 +69,11 @@ have (a window ID), and generalizes to panels, icons, and nested viewers.
   and returns a compact verification block: active-window ID before/after,
   pointer position, window-count/title diff, and (MCP) an embedded downscaled
   screenshot with freshness metadata.
-- `region wait REGION_ID --until-changed --timeout`: a bounded readiness
-  predicate polling the capture's `content_sha256`, returning the last
-  observation on timeout. `window wait` cannot express "wait until this dialog
-  actually changed"; this can, using only evidence the toolkit already
-  produces. Polled captures reuse the helper and respect downscaling so the
-  cost stays low.
+- `region wait REGION_ID --timeout`: a readiness predicate polling the capture's
+  `content_sha256`. Pass the preceding observation's `wait_baseline` as
+  `--baseline` (MCP: `baseline`) to catch changes before the wait starts and reuse
+  the original capture sizing. The response includes the latest observation on
+  change or timeout.
 
 Keyboard actions get neither: no readback meaningfully reflects key delivery
 beyond what receipts already state.
@@ -121,7 +120,7 @@ with bounded dimensions, verified effective geometry, tracked ownership
 (removal only for outputs this tool created), and no Sunshine/streaming/phone
 integration. Independent of the consistency phases; schedule it separately.
 
-## Phase 7 — Region targets: detection-first addressing (planned)
+## Phase 7 — Region targets: detection-first addressing (OCR and grid implemented)
 
 Goal: give agents click targets inside a region without accessibility trees —
 text labels, uniform boxes, and a positional fallback — while never treating a
@@ -143,10 +142,11 @@ and the grid is a convenience plus fallback, not the substrate:
    control; agents click by the returned coordinates and verify with
    `settle_seconds` / `kde_region_wait`. Capability-gated on tesseract, like
    `playerctl`. Stays out of `observe`; explicit tool only.
-2. **`region grid REGION_ID --cell WxH` / `--cols/--rows` — uniform-UI
+2. **`region grid REGION_ID --cell-width W --cell-height H` — uniform-UI
    convenience and fallback (second).** The agent chooses the pitch from what
    it sees (for example OCR line heights), so cells align where the UI is
-   actually uniform — toolbars, tiled panels. `kde_region_click` gains
+   actually uniform — toolbars, tiled panels. The geometry-only result
+   enumerates cells for grids of up to 256 cells. `kde_region_click` supports
    `--cell "row,col"` (mutually exclusive with x/y) computing the center;
    cell clicks assume uniform elements at that pitch and must be verified.
    Documented as fallback for areas detection missed.

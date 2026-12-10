@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import shutil
 import struct
@@ -7,6 +9,8 @@ import time
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from kde_desktop_automation.backends.kwin_virtual import KWinVirtualBackend
 from kde_desktop_automation.operations import DesktopOperations
@@ -190,6 +194,49 @@ def test_private_kwin_captures_inactive_window_without_changing_focus(
         assert struct.unpack(">II", workspace_image[16:24]) == (1280, 800)
         assert workspace["source"] == "kwin-screenshot2"
         assert workspace["api"] == "org.kde.KWin.ScreenShot2"
+
+        client_env = os.environ | {"XDG_STATE_HOME": str(tmp_path / "state")}
+        cli = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "kde_desktop_automation",
+                "--session",
+                session.session_id,
+                "screenshot",
+                "--output",
+                str(tmp_path / "cli.png"),
+                "--max-width",
+                "1024",
+                "--json",
+            ],
+            env=client_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        assert json.loads(cli.stdout)["data"]["width"] == 1024
+
+        async def verify_mcp_images() -> None:
+            params = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "kde_desktop_automation.mcp_server"],
+                env=client_env,
+            )
+            async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+                await client.initialize()
+                for tool_name in ("kde_desktop_observe", "kde_screenshot"):
+                    result = await client.call_tool(tool_name, {"session": session.session_id})
+                    assert not result.isError, result.structuredContent
+                    assert result.structuredContent is not None
+                    data = result.structuredContent["data"]
+                    capture = data["screenshot"] if tool_name == "kde_desktop_observe" else data
+                    assert (capture["width"], capture["height"]) == (1024, 640)
+                    assert (capture["original_width"], capture["original_height"]) == (1280, 800)
+                    assert any(block.type == "image" for block in result.content)
+
+        asyncio.run(asyncio.wait_for(verify_mcp_images(), timeout=45))
 
         target_title = "Screenshot2 inactive target"
         focus_title = "Screenshot2 focus window"

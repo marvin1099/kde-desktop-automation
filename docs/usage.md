@@ -53,6 +53,9 @@ Python or inherit the user's full application-data directory. `doctor` and
 capability reports verify the helper and matching authorization declaration;
 KWin's actual authorization is still verified by a capture request. Restart
 private sessions created before installation so they receive the entry.
+The optional repaint probe requires the Qt 6 LayerShellQt development package
+when building and the Qt Wayland layer-shell plugin at runtime. The helper
+still captures screenshots when built without LayerShellQt.
 
 Every capture reports freshness metadata: `captured_at` (UTC instant),
 `capture_sequence` (monotonic per server process), and `content_sha256` (image
@@ -207,8 +210,11 @@ reports their visible intersection in region-local coordinates; the pointer is
 reported locally only when it is inside the region. Region `click` and `drag`
 take region-local logical pixels and reject coordinates outside the rectangle.
 `region wait REGION_ID --timeout` polls the region's capture until its content
-hash differs from the initial frame — a bounded "wait until this actually
-changed" predicate for menus and dialogs.
+hash differs from the initial frame. To catch changes that happen before the
+wait starts, pass `wait_baseline` from a previous observation of the region as
+the MCP `baseline` argument, or as a JSON object in CLI `--baseline`. It keeps
+the original capture width. On change or timeout the response includes the
+latest observation; MCP also embeds its image.
 
 `region ocr REGION_ID [--lang]` runs **space-aware OCR** over a fresh
 capture of the region: tesseract's TSV output yields word *and*
@@ -221,8 +227,11 @@ controls: click them via the returned coordinates and verify with
 filtered by `--min-confidence`; requires `tesseract` on PATH.
 
 `region grid REGION_ID --cell-width --cell-height` tiles the region into
-positional rectangle targets (`r{row},c{col}`, centers included) plus one
-downscaled capture — for uniform UIs such as toolbars and tiled panels.
+positional rectangle targets (`r{row},c{col}`) for uniform UIs such as toolbars
+and tiled panels. It returns layout metadata without capturing pixels, and
+includes individual cells and their centers for grids of up to 256 cells. For
+larger grids use the row and column counts to address cells directly. Use
+`region observe` for a screenshot.
 `region click REGION_ID --cell "2,5" --cell-width 30 --cell-height 30` (or
 `--cell "r2,c5"`) clicks a cell's center; cell addressing assumes the elements
 actually match that pitch — prefer detected targets when they exist, and
@@ -232,7 +241,9 @@ Pointer actions accept `--settle-seconds` (MCP `settle_seconds`, 0–5, default
 0): the tool waits that long after submission and attaches a verification
 block — active window, pointer position, window list, and (in MCP) an embedded
 screenshot — so act and verify are one round trip. Use it instead of a separate
-observe call after clicks, drags, and releases.
+observe call after clicks, drags, and releases. If the MCP evidence screenshot
+fails, the response keeps the original input receipt and reports
+`settle.screenshot_error`; observe again before deciding whether to repeat input.
 Prefer a region sized to what you intend to control: cover a single window,
 several windows, or the rectangle they span, and keep a region within one
 output — when windows span more than one output, use one region per output or
@@ -724,18 +735,15 @@ IDs. Input remains best-effort and must be independently verified.
 - Private session lifecycle requires Linux `pidfd` process-control support.
   If unavailable, session creation fails closed rather than falling back to
   race-prone PID signalling.
-- Screen-level captures (`screenshot`, `observe`, region `observe`/`ocr`/`wait`,
-  and the settle screenshots) can come back **nearly uniform/black when the
-  compositor has stopped rendering after idle** (display asleep, dpms off);
-  window captures (`window screenshot`, `window active`) read the window's own
-  buffer and work regardless. Captures that come out nearly uniform carry a
-  `uniformity_hint`. On the live desktop a blank capture triggers an automatic
-  wake, reported in the result as `wakeup`: first a small non-focus test window
-  (a brief magenta rectangle at the top-left corner) is spawned to force a
-  repaint and the capture is retaken; if the compositor is still black and dpms
-  is off, dpms is turned on and the capture is taken again. Synthesized input
-  (fake input, `SimulateUserActivity`) does not count as user activity for
-  dpms; real input or the automatic wake restores captures.
+- Screen-level captures can come back **completely zero-filled** when KWin has
+  stopped rendering after idle. In that case the native helper reports
+  `source_all_zero`; dark and low-detail captures do not trigger recovery. If
+  layer shell is available, a small non-interactive magenta probe prompts a
+  repaint in the selected session and closes before recapture. If the recapture
+  is still zero-filled and a live output reports DPMS off, the tool requests
+  DPMS on and captures again. `wakeup` lists completed recovery steps;
+  `uniformity_hint` remains only if the delivered source is still zero-filled.
+  Window captures use the selected window directly and skip this recovery.
 - Timed private sessions use a separate lease-monitor process so expiry remains
   active after the creating CLI or MCP request exits. The six-hour default can
   be overridden at creation; `-1` explicitly disables automatic expiry.

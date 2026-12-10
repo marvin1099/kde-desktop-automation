@@ -1,23 +1,27 @@
-#include <QApplication>
 #include <QByteArray>
-#include <QColor>
 #include <QCoreApplication>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusUnixFileDescriptor>
-#include <QElapsedTimer>
 #include <QImage>
 #include <QImageWriter>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QPalette>
 #include <QSaveFile>
-#include <QThread>
 #include <QVariantMap>
-#include <QWidget>
 #include <QUuid>
 
+#ifdef HAVE_LAYER_SHELL_QT
+#include <LayerShellQt/Window>
+#include <QGuiApplication>
+#include <QPainter>
+#include <QRasterWindow>
+#include <QScreen>
+#include <QTimer>
+#endif
+
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -346,6 +350,11 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
         reportError(pipeError);
         return false;
     }
+    if (!windowCapture) {
+        result->insert(QStringLiteral("source_all_zero"),
+                       std::all_of(pixelBytes.cbegin(), pixelBytes.cend(),
+                                   [](char byte) { return byte == 0; }));
+    }
 
     const QImage wrapped(reinterpret_cast<const uchar *>(pixelBytes.constData()),
                          static_cast<int>(width),
@@ -418,57 +427,71 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
     return true;
 }
 
-bool showTestWindow(const CaptureRequest &request, QJsonObject *result)
+#ifdef HAVE_LAYER_SHELL_QT
+class RepaintProbe final : public QRasterWindow
 {
-    QWidget window;
-    window.setWindowFlags(Qt::Tool | Qt::FramelessWindowHint
-                          | Qt::WindowDoesNotAcceptFocus | Qt::WindowStaysOnTopHint);
-    window.setAttribute(Qt::WA_ShowWithoutActivating);
-    window.setAutoFillBackground(true);
-    QPalette palette = window.palette();
-    palette.setColor(QPalette::Window, QColor(0xFF, 0x00, 0xFF));
-    window.setPalette(palette);
+public:
+    bool painted = false;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(QRect(QPoint(), size()), Qt::magenta);
+        painted = true;
+    }
+};
+
+bool showTestWindow(const CaptureRequest &request)
+{
+    const QPoint origin(request.x, request.y);
+    auto *screen = QGuiApplication::screenAt(origin);
+    if (!screen || QGuiApplication::platformName() != QStringLiteral("wayland")) {
+        reportError(QStringLiteral("The repaint probe needs a Wayland output at the requested origin."));
+        return false;
+    }
+    RepaintProbe window;
+    window.setScreen(screen);
+    window.setFlags(Qt::FramelessWindowHint | Qt::WindowTransparentForInput
+                    | Qt::WindowDoesNotAcceptFocus);
+    window.setTitle(QStringLiteral("kde-desktop-automation wake probe"));
     const int width = request.width > 0 ? static_cast<int>(request.width) : 240;
     const int height = request.height > 0 ? static_cast<int>(request.height) : 140;
-    window.move(request.x, request.y);
+    const QPoint offset = origin - screen->geometry().topLeft();
+    auto *layer = LayerShellQt::Window::get(&window);
+    layer->setScope(QStringLiteral("kde-desktop-automation-wake-probe"));
+    layer->setAnchors({LayerShellQt::Window::AnchorTop, LayerShellQt::Window::AnchorLeft});
+    layer->setMargins(QMargins(offset.x(), offset.y(), 0, 0));
+    layer->setExclusiveZone(-1);
+    layer->setLayer(LayerShellQt::Window::LayerOverlay);
+    layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
     window.resize(width, height);
-    window.setWindowTitle(QStringLiteral("kde-desktop-automation wake probe"));
     window.show();
-
-    // Keep the event loop running so the window is mapped and painted, then
-    // exit on its own; the spawner never has to clean anything up.
-    QElapsedTimer timer;
-    timer.start();
-    while (timer.elapsed() < request.durationMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-        QThread::msleep(20);
-    }
-
-    result->insert(QStringLiteral("test_window"), true);
-    result->insert(QStringLiteral("x"), request.x);
-    result->insert(QStringLiteral("y"), request.y);
-    result->insert(QStringLiteral("width"), width);
-    result->insert(QStringLiteral("height"), height);
-    result->insert(QStringLiteral("duration_ms"), static_cast<qint64>(request.durationMs));
-    return true;
+    QTimer::singleShot(request.durationMs, QCoreApplication::instance(), &QCoreApplication::quit);
+    QCoreApplication::exec();
+    window.hide();
+    return window.painted;
 }
+#endif
 
 } // namespace
 
 int main(int argc, char **argv)
 {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("test-window")) {
-        QApplication application(argc, argv);
         CaptureRequest request;
         if (!parseRequest(argc, argv, &request)) {
             return 2;
         }
-        QJsonObject metadata;
-        if (!showTestWindow(request, &metadata)) {
-            return 1;
-        }
-        std::cout << QJsonDocument(metadata).toJson(QJsonDocument::Compact).constData() << '\n';
-        return 0;
+#ifdef HAVE_LAYER_SHELL_QT
+        qputenv("QT_QPA_PLATFORM", "wayland");
+        qputenv("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell");
+        QGuiApplication application(argc, argv);
+        return showTestWindow(request) ? 0 : 1;
+#else
+        reportError(QStringLiteral("This build does not support a layer-shell repaint probe."));
+        return 1;
+#endif
     }
 
     QCoreApplication application(argc, argv);

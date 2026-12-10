@@ -391,7 +391,10 @@ class FakeOperations:
             data["settle"] = {"settle_seconds": settle_seconds}
         return data
 
-    def region_wait(self, region_id: str, *, timeout: float = 10.0) -> dict[str, Any]:
+    def region_wait(
+        self, region_id: str, *, timeout: float, baseline: dict | None, screenshot_output: Path
+    ) -> dict[str, Any]:
+        screenshot_output.write_bytes(b"region")
         return {
             "region_id": region_id,
             "changed": True,
@@ -399,6 +402,7 @@ class FakeOperations:
             "changed_sha256": "b" * 64,
             "timeout_seconds": timeout,
             "waited_seconds": 0.25,
+            "observation": {"screenshot": {"path": str(screenshot_output)}},
         }
 
     def media_players(self) -> dict[str, Any]:
@@ -1131,6 +1135,26 @@ def test_mcp_settle_evidence_and_region_wait_use_explicit_session() -> None:
     wait_data = results[1].structuredContent["data"]
     assert wait_data["changed"] is True
     assert wait_data["timeout_seconds"] == 5.0
+    assert wait_data["observation"]["screenshot"] == {"path": None, "image_embedded": True}
+    assert any(isinstance(block, ImageContent) for block in results[1].content)
+
+
+def test_mcp_keeps_the_input_receipt_if_settle_capture_fails(monkeypatch) -> None:
+    def failed_capture(*args, **kwargs):
+        raise InteractionError("screenshot_target_mismatch", "The capture failed.")
+
+    monkeypatch.setattr(FakeOperations, "screenshot", failed_capture)
+    result = asyncio.run(
+        _server().call_tool(
+            "kde_input_click_at",
+            {"session": "agent-123456789abc", "x": 10, "y": 20, "settle_seconds": 1},
+        )
+    )
+    assert not result.isError
+    data = result.structuredContent["data"]
+    assert data["settle"]["screenshot_error"]["code"] == "screenshot_target_mismatch"
+    assert "screenshot" not in data["settle"]
+    assert not any(isinstance(block, ImageContent) for block in result.content)
 
 
 def test_mcp_media_control_requires_and_uses_explicit_session() -> None:

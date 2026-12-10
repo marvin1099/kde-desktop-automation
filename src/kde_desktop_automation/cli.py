@@ -365,9 +365,6 @@ def grid_region(
     region_id: str = typer.Argument(..., help="Region reference returned by region create."),
     cell_width: int = typer.Option(..., "--cell-width", min=1, help="Grid cell width."),
     cell_height: int = typer.Option(..., "--cell-height", min=1, help="Grid cell height."),
-    max_width: int = typer.Option(
-        1024, "--max-width", min=128, max=7680, help="Capture width for the context image."
-    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Tile the region into positional rectangle targets for uniform UIs."""
@@ -377,7 +374,6 @@ def grid_region(
                 region_id,
                 cell_width=cell_width,
                 cell_height=cell_height,
-                max_width=max_width,
             ),
             [],
         ),
@@ -392,13 +388,27 @@ def wait_region(
     timeout: float = typer.Option(
         10.0, "--timeout", min=0.1, max=60.0, help="Bounded wait for the region content to change."
     ),
+    baseline: str | None = typer.Option(
+        None, "--baseline", help="JSON wait_baseline from a previous observation of this region."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Wait until the region's captured content differs from its initial frame."""
-    _run(
-        lambda: (_operations(ctx).region_wait(region_id, timeout=timeout), []),
-        json_output=json_output,
-    )
+
+    def action() -> tuple[dict[str, Any], list[str]]:
+        baseline_data = None
+        if baseline is not None:
+            try:
+                baseline_data = json.loads(baseline)
+            except json.JSONDecodeError as exc:
+                raise InteractionError(
+                    "invalid_region_baseline", "Expected a JSON object."
+                ) from exc
+            if not isinstance(baseline_data, dict):
+                raise InteractionError("invalid_region_baseline", "Expected a JSON object.")
+        return _operations(ctx).region_wait(region_id, timeout=timeout, baseline=baseline_data), []
+
+    _run(action, json_output=json_output)
 
 
 @region_app.command("list")
@@ -1596,11 +1606,14 @@ def screenshot_target(
     ctx: Context,
     output: Path = typer.Option(..., "--output", "-o", help="Destination PNG path."),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output file."),
+    max_width: int | None = typer.Option(
+        None, "--max-width", min=1, max=7680, help="Optionally downscale to this maximum width."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit a versioned JSON envelope."),
 ) -> None:
     """Capture the selected private output or the explicit live user desktop."""
     _run(
-        lambda: (_operations(ctx).screenshot(output, overwrite=overwrite), []),
+        lambda: (_operations(ctx).screenshot(output, overwrite=overwrite, max_width=max_width), []),
         json_output=json_output,
     )
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
+from mcp.types import CallToolResult, ContentBlock, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
 from kde_desktop_automation.backends.kwin_input import (
@@ -116,14 +116,12 @@ Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 cursors inside nested viewers can desync from the real pointer reported by
 `kde_pointer_position`. `kde_desktop_observe` includes `session_lease` with a
 private session's remaining auto-stop time; extend it with `kde_session_extend`.
-Screen-level captures can come back nearly uniform/black when the compositor
-has stopped rendering after idle (display asleep); window captures
-(`kde_screenshot_window`) work regardless. A nearly uniform capture carries a
-`uniformity_hint`, and live-desktop screen-level captures then wake
-automatically - reported in the result as `wakeup`: first a brief non-focus
-magenta test window at the top-left corner forces a repaint and the capture is
-retaken; if still black with dpms off, dpms is turned on and the capture is
-retaken again. Synthesized input does not count as user activity for dpms.
+If KWin returns a completely zero-filled screen buffer, the tool tries a
+brief non-interactive layer-shell probe when available and captures again after
+the probe closes. Only if the second frame is still zero-filled and live DPMS
+is off does it try to wake the display. `wakeup` lists completed steps and
+`source_all_zero` identifies a zero-filled result. Window captures do not use
+this recovery.
 
 `kde_desktop_observe` returns a fresh window/display/pointer snapshot and the
 screenshot image. Screenshot-pixel mapping is explicit when a single display is
@@ -261,16 +259,28 @@ class WindowPreconditionKwargs(TypedDict, total=False):
     expected_pid: int
 
 
+class RegionWaitBaseline(TypedDict):
+    region_id: RegionId
+    content_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    max_width: Annotated[int | None, Field(strict=True, ge=1, le=7680)]
+
+
 def _default_manager() -> SessionManager:
     return SessionManager(RuntimePaths.from_environment())
 
 
-def _success(data: dict[str, Any]) -> CallToolResult:
+def _success(data: dict[str, Any], image: bytes | None = None) -> CallToolResult:
     envelope = {"schema_version": "1", "ok": True, "data": data}
-    return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False))],
-        structuredContent=envelope,
-    )
+    content: list[ContentBlock] = [
+        TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False))
+    ]
+    if image is not None:
+        content.append(
+            ImageContent(
+                type="image", data=base64.b64encode(image).decode("ascii"), mimeType="image/png"
+            )
+        )
+    return CallToolResult(content=content, structuredContent=envelope)
 
 
 def _failure(error: InteractionError) -> CallToolResult:
@@ -302,17 +312,33 @@ async def _invoke_with_image(
         data, image = await asyncio.to_thread(action)
     except InteractionError as exc:
         return _failure(exc)
-    envelope = {"schema_version": "1", "ok": True, "data": data}
-    content: list[Any] = [TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False))]
-    if image is not None:
-        content.append(
-            ImageContent(
-                type="image",
-                data=base64.b64encode(image).decode("ascii"),
-                mimeType="image/png",
+    except OSError as exc:
+        return _failure(
+            InteractionError(
+                "screenshot_read_failed",
+                "Could not read the PNG for MCP delivery.",
+                details={"reason": str(exc)},
             )
         )
-    return CallToolResult(content=content, structuredContent=envelope)
+    return _success(data, image)
+
+
+def _capture_image(
+    capture: Callable[[Path, bool], dict[str, Any]],
+    output: str | None,
+    overwrite: bool,
+    *,
+    nested: bool = False,
+) -> tuple[dict[str, Any], bytes]:
+    with tempfile.TemporaryDirectory(prefix="kde-desktop-mcp-") as directory:
+        path = Path(directory) / "screenshot.png" if output is None else Path(output).expanduser()
+        data = capture(path, overwrite)
+        image = path.read_bytes()
+    metadata = data["screenshot"] if nested else data
+    metadata["image_embedded"] = True
+    if output is None:
+        metadata["path"] = None
+    return data, image
 
 
 def _settle_image(operations: DesktopOperations, data: dict[str, Any]) -> bytes | None:
@@ -320,14 +346,21 @@ def _settle_image(operations: DesktopOperations, data: dict[str, Any]) -> bytes 
     settle = data.get("settle")
     if not isinstance(settle, dict):
         return None
-    with tempfile.TemporaryDirectory(prefix="kde-desktop-settle-") as temporary_dir:
-        screenshot_path = Path(temporary_dir) / "settle.png"
-        settle["screenshot"] = operations.screenshot(screenshot_path, max_width=1024) | {
-            "image_embedded": True
-        }
-        image_bytes = screenshot_path.read_bytes()
-    settle["screenshot"] = settle["screenshot"] | {"path": None}
-    return image_bytes
+    try:
+        settle["screenshot"], image = _capture_image(
+            lambda path, overwrite: operations.screenshot(
+                path, overwrite=overwrite, max_width=1024
+            ),
+            None,
+            False,
+        )
+    except InteractionError as exc:
+        settle["screenshot_error"] = exc.as_dict()
+        return None
+    except OSError as exc:
+        settle["screenshot_error"] = {"code": "screenshot_read_failed", "message": str(exc)}
+        return None
+    return image
 
 
 def _window_precondition_kwargs(
@@ -1160,7 +1193,7 @@ def create_mcp_server(
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
     )
-    def region_observe(
+    async def region_observe(
         session: TargetSession,
         region_id: RegionId,
         output: Annotated[str | None, Field(min_length=1, max_length=4096)] = None,
@@ -1168,59 +1201,23 @@ def create_mcp_server(
         max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Observe one region and deliver its cropped screenshot as image content."""
-        try:
+
+        def action() -> tuple[dict[str, Any], bytes]:
             if output is None and overwrite:
                 raise InteractionError(
                     "invalid_screenshot_options",
                     "overwrite requires an explicit output path.",
                 )
-            operations = desktop_operations(session)
-            if output is None:
-                with tempfile.TemporaryDirectory(prefix="kde-desktop-region-") as temporary_dir:
-                    screenshot_path = Path(temporary_dir) / "region.png"
-                    data = operations.region_observe(
-                        region_id,
-                        screenshot_output=screenshot_path,
-                        max_width=max_width,
-                    )
-                    image_bytes = screenshot_path.read_bytes()
-                screenshot = data.get("screenshot")
-                if isinstance(screenshot, dict):
-                    data["screenshot"] = screenshot | {"path": None, "image_embedded": True}
-            else:
-                screenshot_path = Path(output).expanduser()
-                data = operations.region_observe(
-                    region_id,
-                    screenshot_output=screenshot_path,
-                    overwrite=overwrite,
-                    max_width=max_width,
-                )
-                image_bytes = screenshot_path.read_bytes()
-                screenshot = data.get("screenshot")
-                if isinstance(screenshot, dict):
-                    data["screenshot"] = screenshot | {"image_embedded": True}
-            envelope = {"schema_version": "1", "ok": True, "data": data}
-            return CallToolResult(
-                content=[
-                    TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False)),
-                    ImageContent(
-                        type="image",
-                        data=base64.b64encode(image_bytes).decode("ascii"),
-                        mimeType="image/png",
-                    ),
-                ],
-                structuredContent=envelope,
+            return _capture_image(
+                lambda path, replace: desktop_operations(session).region_observe(
+                    region_id, screenshot_output=path, overwrite=replace, max_width=max_width
+                ),
+                output,
+                overwrite,
+                nested=True,
             )
-        except InteractionError as exc:
-            return _failure(exc)
-        except OSError as exc:
-            return _failure(
-                InteractionError(
-                    "screenshot_read_failed",
-                    "The region was captured but its PNG could not be read for MCP delivery.",
-                    details={"reason": str(exc), "output": output},
-                )
-            )
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_region_click",
@@ -1267,7 +1264,7 @@ def create_mcp_server(
     @server.tool(
         name="kde_region_ocr",
         description=(
-            "Space-aware OCR over a fresh downscaled capture of the region: returns word and "
+            "Space-aware OCR over a fresh capture of the region: returns word and "
             "line tokens with region-local and desktop coordinates (tesseract TSV). Tokens "
             "are advisory coordinates, not actionable controls — click them via the "
             "coordinates and verify. Requires tesseract."
@@ -1311,15 +1308,13 @@ def create_mcp_server(
         region_id: RegionId,
         cell_width: Annotated[int, Field(strict=True, ge=1, le=32_768)],
         cell_height: Annotated[int, Field(strict=True, ge=1, le=32_768)],
-        max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
-        """Return positional grid cells over the region with one downscaled capture."""
+        """Return a positional grid layout, enumerating cells only for small grids."""
         return _invoke(
             lambda: desktop_operations(session).region_grid(
                 region_id,
                 cell_width=cell_width,
                 cell_height=cell_height,
-                max_width=max_width,
             )
         )
 
@@ -1377,9 +1372,9 @@ def create_mcp_server(
     @server.tool(
         name="kde_region_wait",
         description=(
-            "Wait until the region's captured content differs from its initial frame (bounded "
-            "poll of the region screenshot's content hash). Use after actions to confirm a "
-            "visible change; reports the initial and last hashes on timeout."
+            "Wait for a region to differ from baseline, or use the first frame if omitted. "
+            "Pass wait_baseline from a prior region observation to catch changes before the wait "
+            "started. Returns the latest observation and image."
         ),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
@@ -1388,11 +1383,21 @@ def create_mcp_server(
         session: TargetSession,
         region_id: RegionId,
         timeout: Annotated[float, Field(ge=0.1, le=60.0)] = 10.0,
+        baseline: RegionWaitBaseline | None = None,
     ) -> CallToolResult:
         """Poll the region capture until its content hash changes or the timeout expires."""
-        return await _invoke_in_worker(
-            lambda: desktop_operations(session).region_wait(region_id, timeout=timeout)
-        )
+
+        def action() -> tuple[dict[str, Any], bytes]:
+            with tempfile.TemporaryDirectory(prefix="kde-desktop-region-wait-") as directory:
+                path = Path(directory) / "region.png"
+                data = desktop_operations(session).region_wait(
+                    region_id, timeout=timeout, baseline=baseline, screenshot_output=path
+                )
+                image = path.read_bytes()
+            data["observation"]["screenshot"].update(path=None, image_embedded=True)
+            return data, image
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_media_list",
@@ -1723,12 +1728,13 @@ def create_mcp_server(
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
     )
-    def desktop_observe(
+    async def desktop_observe(
         session: TargetSession,
         max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Deliver one visual and structured observation for an iterative agent loop."""
-        try:
+
+        def action() -> tuple[dict[str, Any], bytes | None]:
             operations = desktop_operations(session)
             capabilities = operations.capabilities().get("capabilities", {})
             if (
@@ -1739,95 +1745,44 @@ def create_mcp_server(
                 data["observation_note"] = (
                     "Screenshot is unavailable on this target; returned structured state only."
                 )
-                return _success(data)
-            with tempfile.TemporaryDirectory(prefix="kde-desktop-observe-") as temporary_dir:
-                screenshot_path = Path(temporary_dir) / "screenshot.png"
-                data = operations.observe(
-                    screenshot_output=screenshot_path,
-                    max_width=max_width,
-                )
-                image_bytes = screenshot_path.read_bytes()
-            data["screenshot"] = data["screenshot"] | {"path": None, "image_embedded": True}
-            envelope = {"schema_version": "1", "ok": True, "data": data}
-            return CallToolResult(
-                content=[
-                    TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False)),
-                    ImageContent(
-                        type="image",
-                        data=base64.b64encode(image_bytes).decode("ascii"),
-                        mimeType="image/png",
-                    ),
-                ],
-                structuredContent=envelope,
+                return data, None
+            return _capture_image(
+                lambda path, replace: operations.observe(
+                    screenshot_output=path, overwrite=replace, max_width=max_width
+                ),
+                None,
+                False,
+                nested=True,
             )
-        except InteractionError as exc:
-            return _failure(exc)
-        except OSError as exc:
-            return _failure(
-                InteractionError(
-                    "screenshot_read_failed",
-                    "The observation was captured but its PNG could not be read for MCP delivery.",
-                    details={"reason": str(exc)},
-                )
-            )
+
+        return await _invoke_with_image(action)
 
     @server.tool(
         name="kde_screenshot",
         description=(
             "Capture the selected desktop and return the PNG as an MCP image result. "
             "Embedded captures are downscaled to max_width (default 1024) to keep context "
-            "small; pass a larger value or an output path for full resolution."
+            "small; pass a larger max_width to retain more detail."
         ),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
     )
-    def screenshot(
+    async def screenshot(
         session: TargetSession,
         output: str | None = None,
         overwrite: bool = False,
         max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Capture a screenshot and return image pixels, optionally saving to output."""
-        try:
-            if output is None:
-                with tempfile.TemporaryDirectory(prefix="kde-desktop-mcp-") as temporary_dir:
-                    screenshot_path = Path(temporary_dir) / "screenshot.png"
-                    data = desktop_operations(session).screenshot(
-                        screenshot_path, max_width=max_width
-                    )
-                    image_bytes = screenshot_path.read_bytes()
-                data = data | {"path": None, "image_embedded": True}
-            else:
-                screenshot_path = Path(output).expanduser()
-                data = desktop_operations(session).screenshot(
-                    screenshot_path,
-                    overwrite=overwrite,
-                    max_width=max_width,
-                )
-                image_bytes = screenshot_path.read_bytes()
-                data = data | {"image_embedded": True}
-            envelope = {"schema_version": "1", "ok": True, "data": data}
-            return CallToolResult(
-                content=[
-                    TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False)),
-                    ImageContent(
-                        type="image",
-                        data=base64.b64encode(image_bytes).decode("ascii"),
-                        mimeType="image/png",
-                    ),
-                ],
-                structuredContent=envelope,
+        return await _invoke_with_image(
+            lambda: _capture_image(
+                lambda path, replace: desktop_operations(session).screenshot(
+                    path, overwrite=replace, max_width=max_width
+                ),
+                output,
+                overwrite,
             )
-        except InteractionError as exc:
-            return _failure(exc)
-        except OSError as exc:
-            return _failure(
-                InteractionError(
-                    "screenshot_read_failed",
-                    "The screenshot was captured but its PNG could not be read for MCP delivery.",
-                    details={"reason": str(exc), "output": output},
-                )
-            )
+        )
 
     @server.tool(
         name="kde_screenshot_window",
@@ -1842,7 +1797,7 @@ def create_mcp_server(
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         structured_output=False,
     )
-    def screenshot_window(
+    async def screenshot_window(
         session: TargetSession,
         window_id: WindowId,
         output: str | None = None,
@@ -1853,59 +1808,21 @@ def create_mcp_server(
         max_width: Annotated[int, Field(strict=True, ge=128, le=7680)] = 1024,
     ) -> CallToolResult:
         """Capture a selected window as image content, optionally saving its PNG."""
-        try:
-            operations = desktop_operations(session)
-            if output is None:
-                with tempfile.TemporaryDirectory(
-                    prefix="kde-desktop-window-shot-"
-                ) as temporary_dir:
-                    screenshot_path = Path(temporary_dir) / "window.png"
-                    data = operations.screenshot_window(
-                        window_id,
-                        screenshot_path,
-                        expected_app_id=expected_app_id,
-                        expected_pid=expected_pid,
-                        include_shadow=include_shadow,
-                        max_width=max_width,
-                    )
-                    image_bytes = screenshot_path.read_bytes()
-                data = data | {"path": None, "image_embedded": True}
-            else:
-                screenshot_path = Path(output).expanduser()
-                data = operations.screenshot_window(
+        return await _invoke_with_image(
+            lambda: _capture_image(
+                lambda path, replace: desktop_operations(session).screenshot_window(
                     window_id,
-                    screenshot_path,
-                    overwrite=overwrite,
+                    path,
+                    overwrite=replace,
                     expected_app_id=expected_app_id,
                     expected_pid=expected_pid,
                     include_shadow=include_shadow,
                     max_width=max_width,
-                )
-                image_bytes = screenshot_path.read_bytes()
-                data = data | {"image_embedded": True}
-            envelope = {"schema_version": "1", "ok": True, "data": data}
-            return CallToolResult(
-                content=[
-                    TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False)),
-                    ImageContent(
-                        type="image",
-                        data=base64.b64encode(image_bytes).decode("ascii"),
-                        mimeType="image/png",
-                    ),
-                ],
-                structuredContent=envelope,
+                ),
+                output,
+                overwrite,
             )
-        except InteractionError as exc:
-            return _failure(exc)
-        except OSError as exc:
-            return _failure(
-                InteractionError(
-                    "screenshot_read_failed",
-                    "The selected-window screenshot was captured but its PNG could not be "
-                    "read for MCP delivery.",
-                    details={"reason": str(exc), "output": output, "window_id": window_id},
-                )
-            )
+        )
 
     return server
 

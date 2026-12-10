@@ -50,10 +50,7 @@ from kde_desktop_automation.backends.kwin_window_management import (
 from kde_desktop_automation.backends.kwin_window_management import (
     set_window_state as set_private_window_state,
 )
-from kde_desktop_automation.backends.screenshot_helper import (
-    copy_private_screenshot_registration,
-    screenshot_helper_path,
-)
+from kde_desktop_automation.backends.screenshot_helper import copy_private_screenshot_registration
 from kde_desktop_automation.backends.screenshots import (
     capture_area,
     capture_fullscreen,
@@ -992,60 +989,6 @@ class KWinVirtualBackend:
         self._require_running(session)
         return list_displays(env=self.environment(session))
 
-    def _spawn_test_window(self, session: SessionRecord, *, duration_ms: int = 2000) -> bool:
-        """Spawn a small non-activating test window in the private session.
-
-        The helper's test-window mode maps a frameless magenta window without
-        taking focus and exits on its own, so no cleanup tracking is needed.
-        """
-        env = self.environment(session)
-        helper = screenshot_helper_path(env)
-        if helper is None:
-            return False
-        command = [
-            helper,
-            "test-window",
-            "--x",
-            "0",
-            "--y",
-            "0",
-            "--width",
-            "240",
-            "--height",
-            "140",
-            "--duration",
-            str(duration_ms),
-        ]
-        try:
-            subprocess.Popen(
-                command,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError:
-            return False
-        return True
-
-    def _recapture_after_wakeup(
-        self,
-        session: SessionRecord,
-        capture: dict[str, Any],
-        recapture: Callable[[], dict[str, Any]],
-    ) -> dict[str, Any]:
-        """Spawn the wake-probe window and recapture once when a capture looks blank."""
-        if "uniformity_hint" not in capture:
-            return capture
-        if not self._spawn_test_window(session):
-            return capture
-        time.sleep(0.4)
-        recaptured = recapture()
-        if "uniformity_hint" not in recaptured:
-            return recaptured | {"wakeup": ["test-window"]}
-        # Keep the hint: the wake attempt did not produce a usable frame.
-        return recaptured | {"wakeup": ["test-window"]}
-
     def screenshot(
         self,
         session: SessionRecord,
@@ -1055,23 +998,12 @@ class KWinVirtualBackend:
         max_width: int | None = None,
     ) -> dict[str, object]:
         self._require_running(session)
-        capture = capture_fullscreen(
+        return capture_fullscreen(
             output,
             env=self.environment(session),
             overwrite=overwrite,
             expected_size=(session.width, session.height),
             max_width=max_width,
-        )
-        return self._recapture_after_wakeup(
-            session,
-            capture,
-            lambda: capture_fullscreen(
-                output,
-                env=self.environment(session),
-                overwrite=True,
-                expected_size=(session.width, session.height),
-                max_width=max_width,
-            ),
         )
 
     def screenshot_area(
@@ -1087,7 +1019,7 @@ class KWinVirtualBackend:
         max_width: int | None = None,
     ) -> dict[str, object]:
         self._require_running(session)
-        capture = capture_area(
+        return capture_area(
             output,
             x=x,
             y=y,
@@ -1096,20 +1028,6 @@ class KWinVirtualBackend:
             env=self.environment(session),
             overwrite=overwrite,
             max_width=max_width,
-        )
-        return self._recapture_after_wakeup(
-            session,
-            capture,
-            lambda: capture_area(
-                output,
-                x=x,
-                y=y,
-                width=width,
-                height=height,
-                env=self.environment(session),
-                overwrite=True,
-                max_width=max_width,
-            ),
         )
 
     def screenshot_window(
