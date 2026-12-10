@@ -1,15 +1,21 @@
+#include <QApplication>
 #include <QByteArray>
+#include <QColor>
 #include <QCoreApplication>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusUnixFileDescriptor>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QImageWriter>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPalette>
 #include <QSaveFile>
+#include <QThread>
 #include <QVariantMap>
+#include <QWidget>
 #include <QUuid>
 
 #include <cerrno>
@@ -41,6 +47,7 @@ struct CaptureRequest {
     uint height = 0;
     int maxWidth = 0;
     bool includeShadow = true;
+    int durationMs = 2000;
 };
 
 void reportError(const QString &message)
@@ -55,14 +62,17 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
             "Usage: kde-desktop-screenshot capture-workspace --output PATH\n"
             "       kde-desktop-screenshot capture-window --window-id UUID --output PATH\n"
             "       kde-desktop-screenshot capture-area --x X --y Y --width W --height H "
-            "--output PATH"));
+            "--output PATH\n"
+            "       kde-desktop-screenshot test-window --x X --y Y --width W --height H "
+            "--duration MS"));
         return false;
     }
 
     request->mode = QString::fromLocal8Bit(argv[1]);
     if (request->mode != QStringLiteral("capture-workspace")
         && request->mode != QStringLiteral("capture-window")
-        && request->mode != QStringLiteral("capture-area")) {
+        && request->mode != QStringLiteral("capture-area")
+        && request->mode != QStringLiteral("test-window")) {
         reportError(QStringLiteral("Unknown screenshot operation."));
         return false;
     }
@@ -71,6 +81,7 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
     bool hasY = false;
     bool hasWidth = false;
     bool hasHeight = false;
+    bool hasDuration = false;
     for (int index = 2; index < argc;) {
         const QString option = QString::fromLocal8Bit(argv[index]);
         if (option == QStringLiteral("--no-shadow")) {
@@ -129,6 +140,16 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
             }
             request->height = parsed;
             hasHeight = true;
+        } else if (option == QStringLiteral("--duration")) {
+            bool valid = false;
+            const int parsed = value.toInt(&valid);
+            if (!valid || parsed < 100 || parsed > 10000) {
+                reportError(QStringLiteral(
+                    "--duration must be an integer from 100 through 10000 milliseconds."));
+                return false;
+            }
+            request->durationMs = parsed;
+            hasDuration = true;
         } else {
             reportError(QStringLiteral("Unknown screenshot option: %1").arg(option));
             return false;
@@ -136,10 +157,6 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
         index += 2;
     }
 
-    if (request->output.isEmpty()) {
-        reportError(QStringLiteral("An output path is required."));
-        return false;
-    }
     if (request->mode == QStringLiteral("capture-window")) {
         if (QUuid(request->windowId).isNull()) {
             reportError(QStringLiteral("A valid KWin window UUID is required."));
@@ -158,12 +175,30 @@ bool parseRequest(int argc, char **argv, CaptureRequest *request)
                 "capture-area requires signed x/y and positive bounded width/height values."));
             return false;
         }
-    } else if (hasX || hasY || hasWidth || hasHeight) {
+    } else if ((hasX || hasY || hasWidth || hasHeight)
+               && request->mode != QStringLiteral("test-window")) {
         reportError(QStringLiteral("Area coordinates are valid only for capture-area."));
+        return false;
+    }
+    if (request->mode == QStringLiteral("test-window")) {
+        if (request->width > 32'768 || request->height > 32'768) {
+            reportError(QStringLiteral("test-window size is out of bounds."));
+            return false;
+        }
+    } else if (hasDuration) {
+        reportError(QStringLiteral("--duration is valid only for test-window."));
         return false;
     }
     if (!request->includeShadow && request->mode != QStringLiteral("capture-window")) {
         reportError(QStringLiteral("--no-shadow is valid only for capture-window."));
+        return false;
+    }
+    if (request->mode == QStringLiteral("test-window") && !request->output.isEmpty()) {
+        reportError(QStringLiteral("--output is valid only for capture modes."));
+        return false;
+    }
+    if (request->mode != QStringLiteral("test-window") && request->output.isEmpty()) {
+        reportError(QStringLiteral("An output path is required."));
         return false;
     }
     return true;
@@ -382,10 +417,60 @@ bool capture(const CaptureRequest &request, QJsonObject *result)
     }
     return true;
 }
+
+bool showTestWindow(const CaptureRequest &request, QJsonObject *result)
+{
+    QWidget window;
+    window.setWindowFlags(Qt::Tool | Qt::FramelessWindowHint
+                          | Qt::WindowDoesNotAcceptFocus | Qt::WindowStaysOnTopHint);
+    window.setAttribute(Qt::WA_ShowWithoutActivating);
+    window.setAutoFillBackground(true);
+    QPalette palette = window.palette();
+    palette.setColor(QPalette::Window, QColor(0xFF, 0x00, 0xFF));
+    window.setPalette(palette);
+    const int width = request.width > 0 ? static_cast<int>(request.width) : 240;
+    const int height = request.height > 0 ? static_cast<int>(request.height) : 140;
+    window.move(request.x, request.y);
+    window.resize(width, height);
+    window.setWindowTitle(QStringLiteral("kde-desktop-automation wake probe"));
+    window.show();
+
+    // Keep the event loop running so the window is mapped and painted, then
+    // exit on its own; the spawner never has to clean anything up.
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < request.durationMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QThread::msleep(20);
+    }
+
+    result->insert(QStringLiteral("test_window"), true);
+    result->insert(QStringLiteral("x"), request.x);
+    result->insert(QStringLiteral("y"), request.y);
+    result->insert(QStringLiteral("width"), width);
+    result->insert(QStringLiteral("height"), height);
+    result->insert(QStringLiteral("duration_ms"), static_cast<qint64>(request.durationMs));
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("test-window")) {
+        QApplication application(argc, argv);
+        CaptureRequest request;
+        if (!parseRequest(argc, argv, &request)) {
+            return 2;
+        }
+        QJsonObject metadata;
+        if (!showTestWindow(request, &metadata)) {
+            return 1;
+        }
+        std::cout << QJsonDocument(metadata).toJson(QJsonDocument::Compact).constData() << '\n';
+        return 0;
+    }
+
     QCoreApplication application(argc, argv);
     CaptureRequest request;
     if (!parseRequest(argc, argv, &request)) {

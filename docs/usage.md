@@ -725,13 +725,17 @@ IDs. Input remains best-effort and must be independently verified.
   If unavailable, session creation fails closed rather than falling back to
   race-prone PID signalling.
 - Screen-level captures (`screenshot`, `observe`, region `observe`/`ocr`/`wait`,
-  and the settle screenshots) are **black while the display is asleep** (dpms
-  off): the compositor has no lit frame. Window captures
-  (`window screenshot`, `window active`) read the window's own buffer and work
-  regardless. Captures that come out nearly uniform carry a
-  `uniformity_hint` so agents do not silently OCR darkness. Wake the display
-  with `kscreen-doctor --dpms on`; note that synthesized input (fake input,
-  `SimulateUserActivity`) does not count as user activity for dpms.
+  and the settle screenshots) can come back **nearly uniform/black when the
+  compositor has stopped rendering after idle** (display asleep, dpms off);
+  window captures (`window screenshot`, `window active`) read the window's own
+  buffer and work regardless. Captures that come out nearly uniform carry a
+  `uniformity_hint`. On the live desktop a blank capture triggers an automatic
+  wake, reported in the result as `wakeup`: first a small non-focus test window
+  (a brief magenta rectangle at the top-left corner) is spawned to force a
+  repaint and the capture is retaken; if the compositor is still black and dpms
+  is off, dpms is turned on and the capture is taken again. Synthesized input
+  (fake input, `SimulateUserActivity`) does not count as user activity for
+  dpms; real input or the automatic wake restores captures.
 - Timed private sessions use a separate lease-monitor process so expiry remains
   active after the creating CLI or MCP request exits. The six-hour default can
   be overridden at creation; `-1` explicitly disables automatic expiry.

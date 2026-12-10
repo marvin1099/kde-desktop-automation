@@ -116,10 +116,14 @@ Screenshots include `captured_at`, a per-server-process `capture_sequence`, and
 cursors inside nested viewers can desync from the real pointer reported by
 `kde_pointer_position`. `kde_desktop_observe` includes `session_lease` with a
 private session's remaining auto-stop time; extend it with `kde_session_extend`.
-Screen-level captures are black while the display is asleep (dpms off); window
-captures (`kde_screenshot_window`) work regardless - a nearly uniform capture
-carries a `uniformity_hint`. Wake the display with `kscreen-doctor --dpms on`;
-synthesized input does not count as activity.
+Screen-level captures can come back nearly uniform/black when the compositor
+has stopped rendering after idle (display asleep); window captures
+(`kde_screenshot_window`) work regardless. A nearly uniform capture carries a
+`uniformity_hint`, and live-desktop screen-level captures then wake
+automatically - reported in the result as `wakeup`: first a brief non-focus
+magenta test window at the top-left corner forces a repaint and the capture is
+retaken; if still black with dpms off, dpms is turned on and the capture is
+retaken again. Synthesized input does not count as user activity for dpms.
 
 `kde_desktop_observe` returns a fresh window/display/pointer snapshot and the
 screenshot image. Screenshot-pixel mapping is explicit when a single display is

@@ -1055,3 +1055,105 @@ def test_live_selected_window_screenshot_uses_requested_window_uuid(
     assert result["coordinate_space"] == "screenshot-pixels"
     assert result["capture_mode"] == "window"
     assert result["window_id"] == window_id
+
+
+def test_live_screenshot_wakes_with_test_window_then_dpms(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(user_desktop.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        user_desktop, "screenshot_helper_path", lambda env: "/fake/kde-desktop-screenshot"
+    )
+
+    results = iter(
+        [
+            {"uniformity_hint": "nearly uniform", "width": 100},
+            {"uniformity_hint": "nearly uniform", "width": 100},
+            {"width": 3840, "height": 2160},
+        ]
+    )
+    captures: list[bool] = []
+
+    def fake_capture_fullscreen(output, *, env, overwrite, max_width=None):
+        captures.append(overwrite)
+        return next(results)
+
+    monkeypatch.setattr(user_desktop, "capture_fullscreen", fake_capture_fullscreen)
+    spawned: list[dict[str, int]] = []
+    monkeypatch.setattr(
+        backend,
+        "_spawn_test_window",
+        lambda *, duration_ms=2000: spawned.append({"d": duration_ms}) or {"duration_ms": 2000},
+    )
+    monkeypatch.setattr(backend, "_dpms_states", lambda: {"HDMI-A-1": "off"})
+    monkeypatch.setattr(backend, "_wake_display", lambda: True)
+
+    result = backend.screenshot(tmp_path / "out.png")
+
+    assert result["wakeup"] == ["test-window", "dpms-on"]
+    assert len(spawned) == 1
+    assert captures == [False, True, True]
+
+
+def test_live_screenshot_wake_stops_after_test_window_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(user_desktop.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        user_desktop, "screenshot_helper_path", lambda env: "/fake/kde-desktop-screenshot"
+    )
+
+    results = iter(
+        [
+            {"uniformity_hint": "nearly uniform", "width": 100},
+            {"width": 3840, "height": 2160},
+        ]
+    )
+    monkeypatch.setattr(
+        user_desktop,
+        "capture_fullscreen",
+        lambda output, *, env, overwrite, max_width=None: next(results),
+    )
+    spawned: list[dict[str, int]] = []
+    monkeypatch.setattr(
+        backend, "_spawn_test_window", lambda *, duration_ms=2000: spawned.append({}) or {}
+    )
+    monkeypatch.setattr(backend, "_dpms_states", lambda: {"HDMI-A-1": "off"})
+    woken: list[bool] = []
+    monkeypatch.setattr(backend, "_wake_display", lambda: woken.append(True))
+
+    result = backend.screenshot(tmp_path / "out.png")
+
+    assert result["wakeup"] == ["test-window"]
+    assert woken == []
+    assert len(spawned) == 1
+
+
+def test_live_screenshot_skips_wake_for_healthy_capture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, _commands = _backend(tmp_path, monkeypatch)
+
+    def unexpected_spawn(*, duration_ms=2000):
+        raise AssertionError("must not spawn a test window for a healthy capture")
+
+    monkeypatch.setattr(backend, "_spawn_test_window", unexpected_spawn)
+
+    def unexpected_dpms():
+        raise AssertionError("must not query dpms for a healthy capture")
+
+    monkeypatch.setattr(backend, "_dpms_states", unexpected_dpms)
+    monkeypatch.setattr(
+        user_desktop,
+        "capture_fullscreen",
+        lambda output, *, env, overwrite, max_width=None: {"width": 3840, "height": 2160},
+    )
+
+    result = backend.screenshot(tmp_path / "out.png")
+
+    assert "wakeup" not in result

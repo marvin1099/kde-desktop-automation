@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -40,7 +41,10 @@ from kde_desktop_automation.backends.kwin_window_management import (
 from kde_desktop_automation.backends.kwin_window_management import (
     window_management_version,
 )
-from kde_desktop_automation.backends.screenshot_helper import screenshot_helper_ready
+from kde_desktop_automation.backends.screenshot_helper import (
+    screenshot_helper_path,
+    screenshot_helper_ready,
+)
 from kde_desktop_automation.backends.screenshots import (
     capture_area,
     capture_fullscreen,
@@ -694,7 +698,7 @@ class UserDesktopBackend:
         capture = capture_fullscreen(
             output, env=self.environ, overwrite=overwrite, max_width=max_width
         )
-        capture = self._recapture_if_display_asleep(
+        capture = self._recapture_after_wakeup(
             capture,
             lambda: capture_fullscreen(
                 output, env=self.environ, overwrite=True, max_width=max_width
@@ -765,6 +769,76 @@ class UserDesktopBackend:
             ),
         }
 
+    def _spawn_test_window(self, *, duration_ms: int = 2000) -> dict[str, Any] | None:
+        """Spawn a small non-activating test window at (0,0) to force a repaint.
+
+        The helper's test-window mode maps a frameless magenta window without
+        taking focus and exits on its own, so no cleanup tracking is needed.
+        """
+        helper = screenshot_helper_path(self.environ)
+        if helper is None:
+            return None
+        command = [
+            helper,
+            "test-window",
+            "--x",
+            "0",
+            "--y",
+            "0",
+            "--width",
+            "240",
+            "--height",
+            "140",
+            "--duration",
+            str(duration_ms),
+        ]
+        try:
+            subprocess.Popen(
+                command,
+                env=self.environ,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return None
+        return {"duration_ms": duration_ms}
+
+    def _recapture_after_wakeup(
+        self,
+        capture: dict[str, Any],
+        recapture: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Wake the compositor and recapture once when a capture looks nearly uniform.
+
+        First a small non-focus test window forces a repaint; if the session is
+        still black afterwards, dpms is turned on (live target only) and the
+        capture is taken again. Waking is user-visible, so it only happens after
+        a blank capture was actually observed.
+        """
+        if "uniformity_hint" not in capture:
+            return capture
+        wake_actions: list[str] = []
+        recaptured: dict[str, Any] | None = None
+        spawned = self._spawn_test_window()
+        if spawned is not None:
+            wake_actions.append("test-window")
+            time.sleep(0.4)
+            recaptured = recapture()
+            if "uniformity_hint" not in recaptured:
+                return recaptured | {"wakeup": wake_actions}
+        states = self._dpms_states()
+        if states and any(state != "on" for state in states.values()) and self._wake_display():
+            wake_actions.append("dpms-on")
+            time.sleep(0.8)
+            recaptured = recapture()
+            if "uniformity_hint" not in recaptured:
+                return recaptured | {"wakeup": wake_actions}
+        if recaptured is None:
+            return capture
+        # Keep the hint: the wake attempts did not produce a usable frame.
+        return recaptured | {"wakeup": wake_actions}
+
     def screenshot_area(
         self,
         output: Path,
@@ -786,7 +860,7 @@ class UserDesktopBackend:
             overwrite=overwrite,
             max_width=max_width,
         )
-        capture = self._recapture_if_display_asleep(
+        capture = self._recapture_after_wakeup(
             capture,
             lambda: capture_area(
                 output,
